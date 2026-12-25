@@ -97,6 +97,10 @@ CAT="$HOME/Applications/claude-cat.app/Contents/MacOS/claude-cat"
 "$CAT" --login on          # or off, or leave blank to check
 ```
 
+## License
+
+[MIT](LICENSE)
+
 ---
 
 A personal project, not made or endorsed by Anthropic. Claude is a trademark of Anthropic.
