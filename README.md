@@ -1,0 +1,102 @@
+# claude-cat
+
+A little cat for your Mac that tells you when a [Claude Code](https://claude.com/claude-code) session needs you.
+
+It lives in the notch. When a session is waiting for your answer, the cat drops down, waves and shows which one. Click it to go straight there.
+
+<p align="center"><img src="docs/demo.gif" width="480" alt="The cat types on a laptop, then waves with a banner that says Weekend trip plan, Needs you"></p>
+
+## What it does
+
+**Tells you when you're needed.** The alert stays until you open the session or answer. If you take a while, the cat starts tapping on the glass.
+
+<p align="center"><img src="docs/notch-needs-you.png" width="450" alt="The cat waving under the notch beside the words Fix checkout bug, Needs you"></p>
+
+**Shows all your active sessions.** Hover to see what needs you, what just finished and what is still working. Click any of them to open it.
+
+<p align="center"><img src="docs/notch-list.png" width="450" alt="A list under the notch: Fix checkout bug, Needs you. Tokyo trip itinerary, Done. Landing page redesign, Working"></p>
+
+**Keeps you company.** While Claude works, the cat works too. When nothing is running, it sleeps.
+
+| | | | | | |
+|:-:|:-:|:-:|:-:|:-:|:-:|
+| <img src="docs/mood-typing.png" width="120" alt="Cat typing on a laptop"> | <img src="docs/mood-thinking.png" width="120" alt="Cat with a paw on its chin"> | <img src="docs/mood-idea.png" width="120" alt="Cat under a light bulb"> | <img src="docs/mood-reading.png" width="120" alt="Cat reading a book"> | <img src="docs/mood-sipping.png" width="120" alt="Cat holding a mug"> | <img src="docs/mood-asleep.png" width="120" alt="Cat asleep"> |
+| Typing | Thinking | Idea | Reading | Tea break | Asleep |
+
+## Install
+
+You need macOS 14 or later, Claude Code, and Apple's developer tools with Swift 5.10 or later. If you don't have the tools, run `xcode-select --install`.
+
+Download this repo, then run this in its folder:
+
+```bash
+./build.sh
+```
+
+That builds the app on your Mac and puts it in the `Applications` folder inside your home folder. Then open it:
+
+```bash
+open ~/Applications/claude-cat.app
+```
+
+To start it whenever you log in, right-click the cat and choose **Open at Login**.
+
+A notch isn't required. On a Mac without one, the cat sits at the top middle of the screen. So far it has only been tested on one Apple silicon Mac with a notch, running macOS 27.
+
+## Using it
+
+| Do this | To get this |
+|---|---|
+| Hover | The list of sessions |
+| Click the cat or its banner | Open the session it is showing, or the Claude app if there is none |
+| Click a session in the list | Open that session |
+| Click the full-size cat | The same, plus hearts |
+| Drag it out of the notch | A full-size cat that floats anywhere |
+| Drag it back to the notch | Tucked away again |
+| Right-click | Dock in Notch, Mute for 1 Hour, Open at Login, Quit |
+
+Sessions in the Claude desktop app open directly. For sessions in a terminal, the cat brings that terminal app to the front.
+
+## Privacy
+
+claude-cat never goes online and never opens your chats. It reads two kinds of small status files that Claude keeps on your Mac:
+
+- `~/.claude/sessions/<pid>.json`, for each session's name, status and IDs.
+- The Claude app's own record of each open session, in `~/Library/Application Support/Claude/claude-code-sessions`. It keeps three things from it: whether the last reply ended with a question, when that reply ended, and when you last looked.
+
+The only things it saves are the cat's position and whether it is in the notch.
+
+Session names do appear on screen, so quit the cat before you share your screen if they are private.
+
+## Good to know
+
+- Claude doesn't document these files, so an update could change them. If the cat can't read your sessions, it looks confused and says so.
+- In a terminal session, a reply that ends with a plain question shows as "Done". Permission requests and pop-up questions still show as "Needs you".
+- Sessions running in the cloud don't show up.
+- "Done" banners are skipped while the Claude app is in front.
+
+## Uninstall
+
+Right-click the cat, turn off **Open at Login** and choose **Quit claude-cat**. Then delete `claude-cat.app` from the `Applications` folder in your home folder.
+
+## Working on the code
+
+It's written in Swift and AppKit, with no other packages.
+
+- `swift test` runs the checks. This needs the full Xcode app.
+- Quit claude-cat before running `./build.sh` again.
+- `Sources/MochiCore` reads sessions and decides the mood. `Sources/MochiPet` draws the cat and handles the mouse. Mochi is the cat's original name.
+- Movements are in `Loops.swift` (full size) and `Tiny.swift` (in the notch). `Director.swift` picks which one plays.
+- Faces come from `art/mochi_faces.py`. After changing it, run `python3 art/make_faces.py`.
+- These help with checking:
+
+```bash
+CAT="$HOME/Applications/claude-cat.app/Contents/MacOS/claude-cat"
+"$CAT" --list              # what the cat sees right now
+"$CAT" --pictures FOLDER   # draw every state to image files
+"$CAT" --login on          # or off, or leave blank to check
+```
+
+---
+
+A personal project, not made or endorsed by Anthropic. Claude is a trademark of Anthropic.
