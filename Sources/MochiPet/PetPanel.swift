@@ -16,7 +16,7 @@ final class PetPanel: NSPanel {
 }
 
 final class PetController: NSObject, NSApplicationDelegate {
-    private let panel = PetPanel(), view = PetView(), reader: SessionReader
+    private let panel = PetPanel(), view = PetView(), reader: SessionReader, hosts: SSHHosts
     private let tracker = MoodTracker()
     private let defaults = UserDefaults.standard
     private var state = PetState()
@@ -34,7 +34,9 @@ final class PetController: NSObject, NSApplicationDelegate {
 
     private let claudeID = "com.anthropic.claudefordesktop"
 
-    init(folder: URL, appFolder: URL?) { reader = SessionReader(folder: folder, appFolder: appFolder) }
+    init(folder: URL, appFolder: URL?, hosts: SSHHosts) { reader = SessionReader(folder: folder, appFolder: appFolder); self.hosts = hosts }
+
+    func applicationWillTerminate(_ note: Notification) { hosts.stop() }
 
     func applicationDidFinishLaunching(_ note: Notification) {
         state.docked = defaults.object(forKey: "docked") == nil || defaults.bool(forKey: "docked")
@@ -51,6 +53,7 @@ final class PetController: NSObject, NSApplicationDelegate {
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in self?.displayAsleep = true; self?.move() }
         workspace.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.displayAsleep = false; self?.move() }
+        workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.hosts.retry() }
         workspace.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.move() }
         refresh(); place()
         panel.orderFrontRegardless()
@@ -64,7 +67,8 @@ final class PetController: NSObject, NSApplicationDelegate {
 
     private func refresh() {
         let claudeInFront = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == claudeID
-        var mood = tracker.update(reader.read(), quietDone: claudeInFront)
+        hosts.update()
+        var mood = tracker.update(reader.read(remote: hosts.sessions()), outOfReach: hosts.outOfReach(), quietDone: claudeInFront)
         if let until = mutedUntil {
             if until <= Date() { mutedUntil = nil }
             else if mood != .confused { mood = tracker.working.isEmpty ? .sleeping : .working }
@@ -74,6 +78,7 @@ final class PetController: NSObject, NSApplicationDelegate {
         next.mood = mood
         next.rows = mood == .confused ? [] : tracker.waiting.map { .init(session: $0, kind: .waiting) }
             + tracker.finished.map { .init(session: $0, kind: .done) } + tracker.working.map { .init(session: $0, kind: .working) }
+        next.unreachable = hosts.trouble().map { SSHHosts.shortName($0.host) }
         guard next != state else { return }
         state = next
         place(animated: true)
@@ -87,21 +92,33 @@ final class PetController: NSObject, NSApplicationDelegate {
             return
         }
         tracker.seen(session.id)
-        if let link = session.link { NSWorkspace.shared.open(link) } else { Self.bringForward(ownerOf: session.pid) }
+        if let link = session.link { NSWorkspace.shared.open(link) }
+        else if let host = session.host { _ = SSHHosts.connections(to: host, in: Self.processList()).first(where: Self.bringForward) }
+        else { Self.bringForward(ownerOf: session.pid) }
         state.hovering = false
         refresh(); place()
     }
 
     /// A terminal session has no link, so find the terminal app it is running in.
-    private static func bringForward(ownerOf pid: Int32) {
+    @discardableResult
+    private static func bringForward(ownerOf pid: Int32) -> Bool {
         var pid = pid
         for _ in 0..<12 where pid > 1 {
-            if let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular { app.activate(); return }
+            if let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular { app.activate(); return true }
             var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
             var mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-            guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return }
+            guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return false }
             pid = info.kp_eproc.e_ppid
         }
+        return false
+    }
+
+    /// The user's own processes and what they were started with, to find the ssh that leads to a host.
+    private static func processList() -> String {
+        let ps = Process(), output = Pipe()
+        ps.executableURL = URL(fileURLWithPath: "/bin/ps"); ps.arguments = ["-xwwo", "pid=,command="]; ps.standardOutput = output
+        guard (try? ps.run()) != nil else { return "" }
+        return String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     }
 
     // MARK: Placement
@@ -259,6 +276,10 @@ final class PetController: NSObject, NSApplicationDelegate {
         if let mutedUntil { add("Muted until \(mutedUntil.formatted(date: .omitted, time: .shortened))", #selector(toggleMute), on: true) }
         else { add("Mute for 1 Hour", #selector(toggleMute)) }
         add("Open at Login", #selector(toggleLogin), on: SMAppService.mainApp.status == .enabled)
+        add("SSH Hosts…", #selector(editHosts), on: !hosts.names.isEmpty)
+        for (host, why) in hosts.trouble() {
+            let item = menu.addItem(withTitle: "\(host): \(why)", action: nil, keyEquivalent: ""); item.isEnabled = false; item.indentationLevel = 1
+        }
         menu.addItem(.separator())
         add("Quit claude-cat", #selector(quit))
         return menu
@@ -273,6 +294,33 @@ final class PetController: NSObject, NSApplicationDelegate {
         do {
             if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }
         } catch { NSApp.activate(); NSAlert(error: error).runModal() }
+    }
+    @objc private func editHosts() {
+        let alert = NSAlert()
+        alert.messageText = "Watch Claude Code on other computers"
+        alert.informativeText = "Type what you would put after “ssh”, with commas between computers. Each one has to let you in without a password."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = hosts.names.joined(separator: ", "); field.placeholderString = "devbox, me@example.com"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Save"); alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        if NSApp.mainMenu == nil { NSApp.mainMenu = Self.editMenu() }
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        defaults.set(field.stringValue, forKey: Self.hostsKey)
+        hosts.set(field.stringValue)
+        refresh()
+    }
+    static let hostsKey = "sshHosts"
+    /// Never seen, but without it ⌘V does nothing in a text field.
+    private static func editMenu() -> NSMenu {
+        let main = NSMenu(), edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        main.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
+        return main
     }
     @objc private func quit() { NSApp.terminate(nil) }
 }

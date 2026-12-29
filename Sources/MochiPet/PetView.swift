@@ -7,6 +7,8 @@ struct PetState: Equatable {
     var rows: [Row] = []
     var hovering = false
     var docked = true
+    /// SSH hosts whose sessions can't be shown right now.
+    var unreachable: [String] = []
 
     struct Row: Equatable { let session: Session; let kind: Kind }
     enum Kind { case waiting, done, working }
@@ -14,12 +16,13 @@ struct PetState: Equatable {
     /// Title and detail beside Mochi, when there is news.
     var message: (title: String, detail: String)? {
         switch mood {
-        case .needsYou(let s, let more): return (s.name, "Needs you" + (more > 0 ? ", and \(more) more" : ""))
-        case .done(let s): return (s.name, "Done")
+        case .needsYou(let s, let more): return (s.name, "Needs you" + Self.place(s) + (more > 0 ? ", and \(more) more" : ""))
+        case .done(let s): return (s.name, "Done" + Self.place(s))
         case .confused: return ("Can't read Claude sessions", "Check the Claude app")
         case .working, .sleeping, .stillWaiting: return nil
         }
     }
+    private static func place(_ s: Session) -> String { s.host.map { " on " + SSHHosts.shortName($0) } ?? "" }
     var subject: Session? {
         switch mood {
         case .needsYou(let s, _), .done(let s): return s
@@ -29,7 +32,7 @@ struct PetState: Equatable {
     var showsPanel: Bool { hovering || message != nil }
 
     static func == (a: PetState, b: PetState) -> Bool {
-        a.mood == b.mood && a.rows == b.rows && a.hovering == b.hovering && a.docked == b.docked
+        a.mood == b.mood && a.rows == b.rows && a.hovering == b.hovering && a.docked == b.docked && a.unreachable == b.unreachable
     }
 }
 
@@ -58,7 +61,9 @@ struct PetLayout {
         return NSRect(x: size.width - opened * (open - notch.width) / 2 - rest, y: 0, width: rest, height: min(size.height, notch.height))
     }
 
-    static func rowCount(_ s: PetState) -> Int { s.rows.isEmpty ? 1 : min(s.rows.count, maxRows) + (s.rows.count > maxRows ? 1 : 0) }
+    static func rowCount(_ s: PetState) -> Int {
+        (s.rows.isEmpty ? 1 : min(s.rows.count, maxRows) + (s.rows.count > maxRows ? 1 : 0)) + (s.unreachable.isEmpty ? 0 : 1)
+    }
 
     static func docked(_ s: PetState, notch: NSSize) -> PetLayout {
         guard s.showsPanel else {
@@ -289,11 +294,15 @@ final class PetView: NSView {
             put(m.detail, NSRect(x: t.minX, y: t.midY, width: t.width, height: 18), Self.font(12, .medium), color)
             return
         }
-        if state.rows.isEmpty, let r = layout_.rows.first {
+        var lines = layout_.rows
+        if !state.unreachable.isEmpty, let r = lines.popLast() {
+            put("Can't check " + state.unreachable.joined(separator: ", "), r, Self.font(12, .medium), Self.quiet)
+        }
+        if state.rows.isEmpty, let r = lines.first {
             put(state.mood == .confused ? "Can't read Claude sessions" : "Nothing needs you", r, Self.font(13, .medium), Self.quiet)
             return
         }
-        for (i, r) in layout_.rows.enumerated() {
+        for (i, r) in lines.enumerated() {
             guard i < PetLayout.maxRows else { put("\(state.rows.count - PetLayout.maxRows) more", r, Self.font(12, .medium), Self.quiet); continue }
             let row = state.rows[i]
             if hotRow == i {
@@ -306,7 +315,8 @@ final class PetView: NSView {
             case .done: ("Done", NSColor(white: 0.85, alpha: 1), .white)
             case .working: ("Working", Self.quiet, Self.quiet)
             }
-            put(row.session.name, NSRect(x: r.minX, y: r.minY, width: r.width - 72, height: r.height), Self.font(13, .medium), name)
+            let title = row.session.host.map { SSHHosts.shortName($0) + ": " } ?? ""
+            put(title + row.session.name, NSRect(x: r.minX, y: r.minY, width: r.width - 72, height: r.height), Self.font(13, .medium), name)
             put(word, NSRect(x: r.maxX - 66, y: r.minY, width: 66, height: r.height), Self.font(12, .medium), color, right: true)
         }
     }

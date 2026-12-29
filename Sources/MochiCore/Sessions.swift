@@ -8,7 +8,7 @@ public struct Session: Equatable {
     public let pid: Int32
     public let name: String
     public let status: Status
-    /// Set for sessions in the Claude desktop app; it is what a claude:// link needs.
+    /// What a claude:// link needs: "local_…" for sessions in the Claude desktop app, "session_…" for ones started through Remote Control.
     public let appSessionID: String?
     /// The last turn ended with a question for the user, though Claude Code itself reports the session as idle.
     public let asks: Bool
@@ -16,19 +16,22 @@ public struct Session: Equatable {
     public let opened: Bool
     /// The session the Claude app showed most recently.
     public let onScreen: Bool
+    /// The SSH host it runs on, as the user typed it, or nil on this Mac. pid belongs to that computer.
+    public let host: String?
 
-    public init(id: String, pid: Int32, name: String, status: Status, appSessionID: String? = nil, asks: Bool = false, opened: Bool = false, onScreen: Bool = false) {
+    public init(id: String, pid: Int32, name: String, status: Status, appSessionID: String? = nil, asks: Bool = false, opened: Bool = false, onScreen: Bool = false, host: String? = nil) {
         self.id = id; self.pid = pid; self.name = name; self.status = status; self.appSessionID = appSessionID
-        self.asks = asks; self.opened = opened; self.onScreen = onScreen
+        self.asks = asks; self.opened = opened; self.onScreen = onScreen; self.host = host
     }
 
     public var needsYou: Bool { status == .waiting || (status != .busy && asks) }
 
     public var link: URL? {
-        guard let appSessionID, Self.isAppID(appSessionID) else { return nil }
+        guard let appSessionID, Self.isAppID(appSessionID) || Self.isRemoteControlID(appSessionID) else { return nil }
         return URL(string: "claude://claude.ai/epitaxy/\(appSessionID)")
     }
     static func isAppID(_ id: String) -> Bool { id.range(of: "^local_[0-9a-f-]+$", options: .regularExpression) != nil }
+    static func isRemoteControlID(_ id: String) -> Bool { id.range(of: "^session_[0-9A-Za-z_]+$", options: .regularExpression) != nil }
 }
 
 /// The Claude app's own record of each session. It knows what Claude Code doesn't: whether a finished turn
@@ -70,15 +73,65 @@ final class AppRecords {
     }
 }
 
-/// Reads the status files. In this folder it only ever opens "<pid>.json"; the .key files beside them are private to Claude.
-public final class SessionReader {
+/// Makes sessions out of the contents of status files, wherever they came from.
+struct StatusFiles {
+    struct File { let name: String, processStarted: Double, data: Data? }
     private enum Parsed { case session(Session, startedAt: Double), ignored, unknown }
 
+    var host: String?
+    private var lastGood: [String: Parsed] = [:]
+    private var badSince: [String: Date] = [:]
+
+    init(host: String? = nil) { self.host = host }
+
+    /// files are those of running processes only. nil means they can't be understood.
+    mutating func read(_ files: [File], now: Date) -> [Session]? {
+        var sessions: [Session] = [], sawUnknown = false
+        for file in files {
+            if let fresh = parse(file.data) { lastGood[file.name] = fresh; badSince[file.name] = nil }
+            else {
+                // Probably caught mid-write, so keep the last good copy for a moment.
+                let since = badSince[file.name] ?? now
+                badSince[file.name] = since
+                if now.timeIntervalSince(since) > 10 { sawUnknown = true; continue }
+            }
+            switch lastGood[file.name] {
+            case .session(let s, let startedAt)?:
+                // A process much younger than the file has only inherited the number of a closed session.
+                if file.processStarted <= startedAt + 60 { sessions.append(s) }
+            case .unknown?: sawUnknown = true
+            case .ignored?, nil: break
+            }
+        }
+        let present = Set(files.map(\.name))
+        lastGood = lastGood.filter { present.contains($0.key) }
+        badSince = badSince.filter { present.contains($0.key) }
+        return sawUnknown ? nil : sessions
+    }
+
+    private func parse(_ data: Data?) -> Parsed? {
+        guard let data, let d = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let pid = (d["pid"] as? Int).flatMap(Int32.init(exactly:)) else { return nil }
+        let kind = d["kind"] as? String ?? ""
+        if d["spare"] as? Bool == true || kind.hasPrefix("daemon") { return .ignored }
+        guard let word = d["status"] as? String else { return .ignored } // still starting up
+        guard let status = Session.Status(rawValue: word), let id = d["sessionId"] as? String,
+              let startedAt = d["startedAt"] as? Double else { return .unknown }
+        let folderName = (d["cwd"] as? String).map { ($0 as NSString).lastPathComponent }
+        let name = [d["name"] as? String, folderName].compactMap { $0 }.first { !$0.isEmpty } ?? "Claude session"
+        // Sessions started through Remote Control run in no window at all. One in a terminal can have a bridge ID too, but its terminal is the place to go.
+        let remoteControlID = d["entrypoint"] as? String == "sdk-cli" ? d["bridgeSessionId"] as? String : nil
+        return .session(Session(id: id, pid: pid, name: name, status: status,
+                                appSessionID: d["hostSessionId"] as? String ?? remoteControlID, host: host), startedAt: startedAt / 1000)
+    }
+}
+
+/// Reads the status files. In this folder it only ever opens "<pid>.json"; the .key files beside them are private to Claude.
+public final class SessionReader {
     private let folder: URL
     private let processStart: (Int32) -> Double?
     private let appRecords: AppRecords?
-    private var lastGood: [String: Parsed] = [:]
-    private var badSince: [String: Date] = [:]
+    private var statusFiles = StatusFiles()
 
     /// processStart gives when a process started (seconds since 1970), or nil if it isn't running.
     public init(folder: URL, appFolder: URL? = nil, processStart: @escaping (Int32) -> Double? = SessionReader.systemProcessStart) {
@@ -86,30 +139,19 @@ public final class SessionReader {
     }
 
     /// nil means the files can't be understood, which must never look like "nothing is waiting".
-    public func read(now: Date = Date()) -> [Session]? {
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return nil }
-        var sessions: [Session] = [], sawUnknown = false, present: Set<String> = []
-        for file in names where file.hasSuffix(".json") {
-            guard let pid = Int32(file.dropLast(5)), let started = processStart(pid) else { continue }
-            present.insert(file)
-            if let fresh = parse(file) { lastGood[file] = fresh; badSince[file] = nil }
-            else {
-                // Probably caught mid-write, so keep the last good copy for a moment.
-                let since = badSince[file] ?? now
-                badSince[file] = since
-                if now.timeIntervalSince(since) > 10 { sawUnknown = true; continue }
-            }
-            switch lastGood[file] {
-            case .session(let s, let startedAt)?:
-                // A process much younger than the file has only inherited the number of a closed session.
-                if started <= startedAt + 60 { sessions.append(s) }
-            case .unknown?: sawUnknown = true
-            case .ignored?, nil: break
-            }
+    /// remote: sessions on SSH hosts, or nil if there are no hosts. With hosts, this Mac needn't have run Claude Code itself.
+    public func read(remote: [Session]? = nil, now: Date = Date()) -> [Session]? {
+        let names: [String]
+        if let found = try? FileManager.default.contentsOfDirectory(atPath: folder.path) { names = found }
+        else if remote != nil, !FileManager.default.fileExists(atPath: folder.path) { names = [] }
+        else { return nil }
+        let files = names.compactMap { file -> StatusFiles.File? in
+            guard file.hasSuffix(".json"), let pid = Int32(file.dropLast(5)), let started = processStart(pid) else { return nil }
+            return .init(name: file, processStarted: started, data: try? Data(contentsOf: folder.appendingPathComponent(file)))
         }
-        lastGood = lastGood.filter { present.contains($0.key) }
-        badSince = badSince.filter { present.contains($0.key) }
-        return sawUnknown ? nil : addAppRecords(to: sessions)
+        guard let local = statusFiles.read(files, now: now) else { return nil }
+        var known = Set(local.map(\.id)) // one computer can be listed under two names
+        return addAppRecords(to: local + (remote ?? []).filter { known.insert($0.id).inserted })
     }
 
     private func addAppRecords(to sessions: [Session]) -> [Session] {
@@ -119,23 +161,8 @@ public final class SessionReader {
         return zip(sessions, records).map { s, r in
             guard let r else { return s }
             return Session(id: s.id, pid: s.pid, name: s.name, status: s.status, appSessionID: s.appSessionID,
-                           asks: r.asks, opened: r.focused > r.turnEnded, onScreen: r.focused > 0 && r.focused == latest)
+                           asks: r.asks, opened: r.focused > r.turnEnded, onScreen: r.focused > 0 && r.focused == latest, host: s.host)
         }
-    }
-
-    private func parse(_ file: String) -> Parsed? {
-        guard let data = try? Data(contentsOf: folder.appendingPathComponent(file)),
-              let d = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let pid = d["pid"] as? Int else { return nil }
-        let kind = d["kind"] as? String ?? ""
-        if d["spare"] as? Bool == true || kind.hasPrefix("daemon") { return .ignored }
-        guard let word = d["status"] as? String else { return .ignored } // still starting up
-        guard let status = Session.Status(rawValue: word), let id = d["sessionId"] as? String,
-              let startedAt = d["startedAt"] as? Double else { return .unknown }
-        let folderName = (d["cwd"] as? String).map { ($0 as NSString).lastPathComponent }
-        let name = [d["name"] as? String, folderName].compactMap { $0 }.first { !$0.isEmpty } ?? "Claude session"
-        return .session(Session(id: id, pid: Int32(pid), name: name, status: status,
-                                appSessionID: d["hostSessionId"] as? String), startedAt: startedAt / 1000)
     }
 
     public static func systemProcessStart(_ pid: Int32) -> Double? {

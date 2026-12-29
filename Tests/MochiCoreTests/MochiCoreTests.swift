@@ -159,6 +159,123 @@ final class ReaderTests: XCTestCase {
     }
 }
 
+final class SSHTests: XCTestCase {
+    let t = Date(timeIntervalSince1970: 1_000)
+    var folder: URL!
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+    override func tearDown() { try? FileManager.default.removeItem(at: folder) }
+
+    func json(_ id: String, _ status: String, pid: Int = 7, more: String = "") -> String {
+        #"{"pid":\#(pid),"sessionId":"\#(id)","startedAt":1000000,"name":"S\#(id)","kind":"interactive","status":"\#(status)"\#(more)}"#
+    }
+    func look(_ lines: String..., clock: Int = 5_000) -> Data { Data((["claude-cat begin"] + lines + ["claude-cat end \(clock)", ""]).joined(separator: "\n").utf8) }
+
+    func testReadsAgesHoweverPsWritesThem() {
+        XCTAssertEqual(RemoteFeed.seconds("00:05"), 5)
+        XCTAssertEqual(RemoteFeed.seconds("02:01:05"), 7_265)
+        XCTAssertEqual(RemoteFeed.seconds("3-02:01:05"), 266_465)
+        for odd in ["-", "", "5", "a:b", "1-2-3:4"] { XCTAssertNil(RemoteFeed.seconds(odd), odd) }
+    }
+    func testFeedReadsSessionsInAnyPieces() {
+        var feed = RemoteFeed(host: "me@devbox"), updates: [RemoteFeed.Update] = []
+        // Running since 1000, like its file. 8 is a new process that only has the number of a closed session.
+        let data = Data("Welcome!\n7 1:00 {\n".utf8) + look("7 1:06:40 " + json("a", "waiting"), "8 0:10 " + json("b", "waiting", pid: 8), "9 - " + json("c", "busy", pid: 9))
+        for byte in data { if let u = feed.add(Data([byte]), now: t) { updates.append(u) } }
+        guard updates.count == 1, case .sessions(let s)? = updates.first else { return XCTFail("\(updates)") }
+        XCTAssertEqual(s.map(\.id), ["a", "c"]); XCTAssertEqual(s.map(\.host), ["me@devbox", "me@devbox"]); XCTAssertTrue(s[0].needsYou)
+    }
+    func testFeedKeepsOnlyTheNewestLookAndSaysWhatIsWrong() {
+        var feed = RemoteFeed(host: "h")
+        guard case .sessions(let s)? = feed.add(look("7 - " + json("a", "busy")) + look("7 - " + json("a", "idle")), now: t) else { return XCTFail() }
+        XCTAssertEqual(s.map(\.status), [.idle])
+        XCTAssertEqual(feed.add(look("7 - " + json("a", "needs_human")), now: t), .unreadable)
+        XCTAssertEqual(feed.add(Data("claude-cat begin\nclaude-cat no-folder\n".utf8), now: t), .noFolder)
+        XCTAssertEqual(feed.add(look(), now: t), .sessions([]))
+        XCTAssertNil(feed.add(Data("claude-cat begin\n".utf8), now: t))
+        XCTAssertEqual(feed.add(Data(repeating: 65, count: 1_000_001), now: t), .tooMuch)
+    }
+    func testRemoteControlSessionsHaveALink() {
+        var feed = RemoteFeed(host: "h")
+        let bridge = #","bridgeSessionId":"session_01Ab""#
+        let lines = look("7 - " + json("a", "waiting", more: bridge + #","entrypoint":"sdk-cli""#),
+                         "8 - " + json("b", "idle", pid: 8, more: bridge + #","entrypoint":"cli""#),
+                         "9 - " + json("c", "idle", pid: 9, more: bridge + #","entrypoint":"claude-desktop","hostSessionId":"local_ab-12""#),
+                         "10 - " + json("d", "idle", pid: 10, more: #","bridgeSessionId":"session_../x","entrypoint":"sdk-cli""#))
+        guard case .sessions(let s)? = feed.add(lines, now: t) else { return XCTFail() }
+        XCTAssertEqual(s.map { $0.link?.absoluteString }, ["claude://claude.ai/epitaxy/session_01Ab", nil, "claude://claude.ai/epitaxy/local_ab-12", nil])
+    }
+    func testReaderAddsRemoteSessionsOnce() throws {
+        let away = Session(id: "r", pid: 7, name: "R", status: .busy, host: "devbox")
+        let reader = SessionReader(folder: folder) { _ in 999 }
+        try Data(json("l", "idle").utf8).write(to: folder.appendingPathComponent("7.json"))
+        XCTAssertEqual(reader.read(remote: [away, away, Session(id: "l", pid: 7, name: "L", status: .busy, host: "me")])?.map(\.id), ["l", "r"])
+        let none = SessionReader(folder: folder.appendingPathComponent("nope"))
+        XCTAssertNil(none.read()); XCTAssertEqual(none.read(remote: [away]), [away])
+    }
+    func testTypedHostsCannotBecomeOptions() {
+        let hosts = SSHHosts()
+        hosts.set(" devbox, me@10.0.0.5  -oProxyCommand=evil,devbox,\n")
+        XCTAssertEqual(hosts.names, ["devbox", "me@10.0.0.5"])
+        XCTAssertNil(SSHHosts().sessions())
+    }
+    func testFindsTheTerminalConnectedToAHost() {
+        let ps = """
+          12 /bin/zsh -l
+          30 ssh me@devbox -t tmux attach
+          41 /usr/bin/ssh other
+          52 mosh-client -# DevBox | 10.0.0.5 60001
+          60 ssh: /Users/me/.ssh/devbox [mux]
+          61 vim devbox
+        """
+        XCTAssertEqual(SSHHosts.connections(to: "ssh://you@devbox:22", in: ps), [52, 30])
+        XCTAssertEqual(SSHHosts.connections(to: "elsewhere", in: ps), [])
+    }
+
+    /// Stands in for ssh: it runs the real script on this computer, in a home folder of its own.
+    func fakeSSH(_ body: String) throws -> URL {
+        let file = folder.appendingPathComponent("ssh")
+        try "#!/bin/sh\nexport HOME='\(folder.path)'\n\(body)\n".write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        return file
+    }
+    func wait(_ hosts: SSHHosts, until done: () -> Bool) {
+        let end = Date().addingTimeInterval(8)
+        while !done(), Date() < end { hosts.update(); RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+        XCTAssertTrue(done())
+    }
+    func testWatchesAHostWithTheRealScript() throws {
+        let hosts = SSHHosts(ssh: try fakeSSH("echo Welcome; exec sh"))
+        hosts.set("devbox"); defer { hosts.stop() }
+        wait(hosts) { hosts.trouble().first?.why == "Claude Code hasn't been used there" }
+        let sessions = folder.appendingPathComponent(".claude/sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        let pid = Int(getpid()), now = Int(Date().timeIntervalSince1970 * 1000)
+        try #"{"pid":\#(pid),"sessionId":"a","startedAt":\#(now),"name":"It's \\ \"x\" 100%s\n","status":"waiting"}"#.write(to: sessions.appendingPathComponent("\(pid).json"), atomically: true, encoding: .utf8)
+        try json("gone", "waiting").write(to: sessions.appendingPathComponent("99999999.json"), atomically: true, encoding: .utf8)
+        try "secret".write(to: sessions.appendingPathComponent("\(pid).abc.key"), atomically: true, encoding: .utf8)
+        wait(hosts) { hosts.sessions()?.isEmpty == false }
+        XCTAssertEqual(hosts.sessions()?.map(\.name), ["It's \\ \"x\" 100%s\n"]); XCTAssertEqual(hosts.sessions()?.first?.host, "devbox")
+        XCTAssertTrue(hosts.trouble().isEmpty)
+        let later = Date() + 60
+        XCTAssertEqual(hosts.sessions(now: later), []); XCTAssertEqual(hosts.outOfReach(now: later), ["a"]); XCTAssertEqual(hosts.trouble(now: later).count, 1)
+    }
+    func testNoticesOneHostFailingWhileAnotherStaysConnected() throws {
+        let hosts = SSHHosts(ssh: try fakeSSH("case \"$*\" in *good*) exec sh;; esac; sleep 0.3; echo no >&2; exit 255"))
+        hosts.set("good bad worse"); defer { hosts.stop() }
+        wait(hosts) { hosts.trouble().count == 3 }
+        XCTAssertEqual(hosts.trouble().map(\.why), ["Claude Code hasn't been used there", "no", "no"])
+    }
+    func testSaysWhyAHostCannotBeReached() throws {
+        let hosts = SSHHosts(ssh: try fakeSSH("echo 'me@devbox: Permission denied (publickey).' >&2; exit 255"))
+        hosts.set("devbox")
+        wait(hosts) { !hosts.trouble().isEmpty }
+        XCTAssertEqual(hosts.trouble().first?.why, "me@devbox: Permission denied (publickey)."); XCTAssertEqual(hosts.sessions(), []); XCTAssertTrue(hosts.settled())
+    }
+}
+
 final class MoodTests: XCTestCase {
     let t = Date(timeIntervalSince1970: 1_000)
     func s(_ id: String, _ status: Session.Status) -> Session { Session(id: id, pid: 1, name: id, status: status) }
@@ -222,6 +339,14 @@ final class MoodTests: XCTestCase {
         m.update([s("a", .busy)], now: t); m.update([s("a", .shell)], now: t + 1)
         XCTAssertEqual(m.update([s("a", .shell)], now: t + 4, quietDone: true), .sleeping)
         XCTAssertEqual(m.finished.count, 1)
+    }
+    func testDroppedConnectionHidesASessionButRemembersIt() {
+        let m = MoodTracker()
+        m.update([s("a", .busy), s("b", .waiting)], now: t)
+        XCTAssertEqual(m.update([], outOfReach: ["a", "b"], now: t + 60), .sleeping)
+        XCTAssertTrue(m.waiting.isEmpty)
+        m.update([s("a", .idle)], outOfReach: ["b"], now: t + 7_200)
+        XCTAssertEqual(m.update([s("a", .idle)], now: t + 7_203), .done(s("a", .idle)), "it finished while the Mac was away")
     }
     func testAlreadyIdleAtLaunchIsNotNews() {
         let m = MoodTracker()

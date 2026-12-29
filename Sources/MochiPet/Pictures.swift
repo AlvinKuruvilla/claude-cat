@@ -7,7 +7,9 @@ func savePictures(to folder: URL) {
     func s(_ n: String) -> Session { Session(id: n, pid: 1, name: n, status: .idle) }
     let long = s("A very long session name that cannot possibly fit on one line")
     let rows: [PetState.Row] = [.init(session: s("Weekend trip"), kind: .waiting), .init(session: s("Paint colors"), kind: .done), .init(session: long, kind: .working)]
+    let away = Session(id: "r", pid: 1, name: "Fix checkout bug", status: .idle, host: "me@devbox")
     let cases: [(String, PetState)] = [
+        ("ssh", PetState(mood: .needsYou(away, more: 2))), ("ssh-list", PetState(mood: .working, rows: [.init(session: away, kind: .waiting)] + rows, hovering: true, unreachable: ["buildbox"])),
         ("needs", PetState(mood: .needsYou(s("Weekend trip"), more: 2))), ("long", PetState(mood: .needsYou(long, more: 0))),
         ("done", PetState(mood: .done(s("Paint colors")))), ("working", PetState(mood: .working, rows: rows + [rows[2]])), ("still", PetState(mood: .stillWaiting)), ("sleeping", PetState()),
         ("confused", PetState(mood: .confused)), ("list", PetState(mood: .working, rows: rows, hovering: true)),

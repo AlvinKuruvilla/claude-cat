@@ -21,10 +21,19 @@ let test = ProcessInfo.processInfo.environment["MOCHI_SESSIONS_DIR"].map { URL(f
 let sessionsFolder = test ?? home.appendingPathComponent(".claude/sessions")
 let appFolder = test?.appendingPathComponent("app") ?? home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
 
+// Hosts typed into "SSH Hosts…". Made-up sessions stay on their own.
+let hosts = SSHHosts()
+if test == nil { hosts.set(UserDefaults.standard.string(forKey: PetController.hostsKey) ?? "") }
+
 // Prints what Mochi sees right now, to compare with Claude's sidebar.
 if CommandLine.arguments.contains("--list") {
-    guard let sessions = SessionReader(folder: sessionsFolder, appFolder: appFolder).read() else { print("Can't read Claude sessions"); exit(1) }
-    for s in sessions.sorted(by: { $0.name < $1.name }) { print(s.needsYou ? "NEEDS YOU" : s.status == .busy ? "working  " : "idle     ", s.name) }
+    let giveUp = Date().addingTimeInterval(15)
+    repeat { hosts.update(); RunLoop.current.run(until: Date().addingTimeInterval(0.1)) } while !hosts.settled() && Date() < giveUp
+    let remote = hosts.sessions()
+    for (host, why) in hosts.trouble() { print("no answer", "\(host): \(why)") }
+    hosts.stop()
+    guard let sessions = SessionReader(folder: sessionsFolder, appFolder: appFolder).read(remote: remote) else { print("Can't read Claude sessions"); exit(1) }
+    for s in sessions.sorted(by: { $0.name < $1.name }) { print(s.needsYou ? "NEEDS YOU" : s.status == .busy ? "working  " : "idle     ", s.name + (s.host.map { " (\($0))" } ?? "")) }
     exit(0)
 }
 
@@ -46,6 +55,6 @@ if let i = CommandLine.arguments.firstIndex(of: "--login") {
     exit(0)
 }
 
-let controller = PetController(folder: sessionsFolder, appFolder: appFolder)
+let controller = PetController(folder: sessionsFolder, appFolder: appFolder, hosts: hosts)
 app.delegate = controller
 app.run()

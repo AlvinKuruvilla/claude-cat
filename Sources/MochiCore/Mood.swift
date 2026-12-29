@@ -32,10 +32,11 @@ public final class MoodTracker {
     public init() {}
 
     /// quietDone: the Claude app is in front, so finished sessions aren't announced and the one on screen counts as seen.
+    /// outOfReach: sessions on an SSH host that isn't answering. They aren't shown, but what they were doing is remembered.
     @discardableResult
-    public func update(_ sessions: [Session]?, now: Date = Date(), quietDone: Bool = false) -> Mood {
+    public func update(_ sessions: [Session]?, outOfReach: Set<String> = [], now: Date = Date(), quietDone: Bool = false) -> Mood {
         guard let sessions else { mood = .confused; return mood }
-        let open = Set(sessions.map(\.id))
+        let open = Set(sessions.map(\.id)).union(outOfReach)
         for s in sessions {
             if s.needsYou {
                 if waitingSince[s.id] == nil { waitingSince[s.id] = now }

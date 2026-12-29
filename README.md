@@ -43,6 +43,16 @@ To start it whenever you log in, right-click the cat and choose **Open at Login*
 
 A notch isn't required. On a Mac without one, the cat sits at the top middle of the screen. So far it has only been tested on one Apple silicon Mac with a notch, running macOS 27.
 
+## Sessions on other computers
+
+claude-cat can also watch Claude Code on computers you reach with SSH. Right-click the cat, choose **SSH Hosts…** and type what you would put after `ssh`, such as `devbox` or `me@example.com`. Put commas between several.
+
+Their sessions join the list with the computer's name in front, as in "devbox: Fix checkout bug".
+
+- Each computer has to let you in without asking anything, so use an SSH key, and connect once in a terminal first to accept the computer's own key. Nothing needs installing on it.
+- If the cat can't check a computer, the list says so. Right-click the cat to see why.
+- Clicking a session brings forward the terminal app connected to that computer. This works when you connected with the same name you gave the cat.
+
 ## Using it
 
 | Do this | To get this |
@@ -53,18 +63,20 @@ A notch isn't required. On a Mac without one, the cat sits at the top middle of 
 | Click the full-size cat | The same, plus hearts |
 | Drag it out of the notch | A full-size cat that floats anywhere |
 | Drag it back to the notch | Tucked away again |
-| Right-click | Dock in Notch, Mute for 1 Hour, Open at Login, Quit |
+| Right-click | Dock in Notch, Mute for 1 Hour, Open at Login, SSH Hosts, Quit |
 
-Sessions in the Claude desktop app open directly. For sessions in a terminal, the cat brings that terminal app to the front.
+Sessions in the Claude desktop app, and ones you started through Remote Control, open directly. For sessions in a terminal, the cat brings that terminal app to the front.
 
 ## Privacy
 
-claude-cat never goes online and never opens your chats. It reads two kinds of small status files that Claude keeps on your Mac:
+claude-cat never opens your chats, and it only goes online if you add SSH hosts. It reads two kinds of small status files that Claude keeps on your Mac:
 
 - `~/.claude/sessions/<pid>.json`, for each session's name, status and IDs.
 - The Claude app's own record of each open session, in `~/Library/Application Support/Claude/claude-code-sessions`. It keeps three things from it: whether the last reply ended with a question, when that reply ended, and when you last looked.
 
-The only things it saves are the cat's position and whether it is in the notch.
+If you add SSH hosts, it keeps one connection open to each, using your Mac's own `ssh` and its settings. Over it, the cat reads that computer's `~/.claude/sessions/<pid>.json` files every two seconds. It changes nothing there and contacts nobody else.
+
+The only things it saves are the cat's position, whether it is in the notch, and your list of SSH hosts.
 
 Session names do appear on screen, so quit the cat before you share your screen if they are private.
 
@@ -72,7 +84,7 @@ Session names do appear on screen, so quit the cat before you share your screen 
 
 - Claude doesn't document these files, so an update could change them. If the cat can't read your sessions, it looks confused and says so.
 - In a terminal session, a reply that ends with a plain question shows as "Done". Permission requests and pop-up questions still show as "Needs you".
-- Sessions running in the cloud don't show up.
+- Sessions running in the cloud don't show up. Sessions on your own servers do, once you add them under **SSH Hosts…**.
 - "Done" banners are skipped while the Claude app is in front.
 
 ## Uninstall
@@ -85,7 +97,7 @@ It's written in Swift and AppKit, with no other packages.
 
 - `swift test` runs the checks. This needs the full Xcode app.
 - Quit claude-cat before running `./build.sh` again.
-- `Sources/MochiCore` reads sessions and decides the mood. `Sources/MochiPet` draws the cat and handles the mouse. Mochi is the cat's original name.
+- `Sources/MochiCore` reads sessions, here and over SSH (`SSH.swift`), and decides the mood. `Sources/MochiPet` draws the cat and handles the mouse. Mochi is the cat's original name.
 - Movements are in `Loops.swift` (full size) and `Tiny.swift` (in the notch). `Director.swift` picks which one plays.
 - Faces come from `art/mochi_faces.py`. After changing it, run `python3 art/make_faces.py`.
 - These help with checking:
