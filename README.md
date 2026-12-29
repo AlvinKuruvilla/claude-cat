@@ -12,7 +12,7 @@ It lives in the notch. When a session is waiting for your answer, the cat drops 
 
 <p align="center"><img src="docs/notch-needs-you.png" width="450" alt="The cat waving under the notch beside the words Fix checkout bug, Needs you"></p>
 
-**Shows all your active sessions.** Hover to see what needs you, what just finished and what is still working. Click any of them to open it.
+**Shows all your active sessions.** Hover to see what needs you, what just finished and what is still working. Click any of them to open it. Sessions on [other computers](#sessions-on-other-computers) and [Google Antigravity](#antigravity) conversations can join the list too.
 
 <p align="center"><img src="docs/notch-list.png" width="450" alt="A list under the notch: Fix checkout bug, Needs you. Tokyo trip itinerary, Done. Landing page redesign, Working"></p>
 
@@ -47,7 +47,9 @@ A notch isn't required. On a Mac without one, the cat sits at the top middle of 
 
 claude-cat can also watch Claude Code on computers you reach with SSH. Right-click the cat, choose **SSH Hosts…** and type what you would put after `ssh`, such as `devbox` or `me@example.com`. Put commas between several.
 
-Their sessions join the list with the computer's name in front, as in "devbox: Fix checkout bug".
+Their sessions join the list with a terminal icon and the computer's name in front.
+
+<p align="center"><img src="docs/notch-ssh.png" width="450" alt="A list under the notch, with a terminal icon before two of the names: devbox: Fix checkout bug, Needs you. Tokyo trip itinerary, Done. devbox: Landing page redesign, Working"></p>
 
 - Each computer has to let you in without asking anything, so use an SSH key, and connect once in a terminal first to accept the computer's own key. Nothing needs installing on it.
 - If the cat can't check a computer, the list says so. Right-click the cat to see why.

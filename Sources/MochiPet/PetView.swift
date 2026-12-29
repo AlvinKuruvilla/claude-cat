@@ -57,6 +57,19 @@ enum AntigravityLogo {
     static func spelled(_ line: String) -> String { line.replacingOccurrences(of: mark, with: "Antigravity") }
 }
 
+/// The terminal icon that goes before a session on an SSH host, in the colour of its text.
+enum TerminalIcon {
+    static func put(before line: NSMutableAttributedString, _ font: NSFont, _ color: NSColor) {
+        let look = NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .medium).applying(.init(paletteColors: [color]))
+        guard let image = NSImage(systemSymbolName: "apple.terminal", accessibilityDescription: nil)?.withSymbolConfiguration(look) else { return }
+        let icon = NSTextAttachment()
+        icon.image = image
+        icon.bounds = NSRect(x: 0, y: (font.capHeight - image.size.height) / 2, width: image.size.width, height: image.size.height)
+        line.insert(NSAttributedString(string: "  "), at: 0)
+        line.insert(NSAttributedString(attachment: icon), at: 0)
+    }
+}
+
 /// Where things go. All rects are in the view's coordinates, top left first.
 struct PetLayout {
     static let cat = NSSize(width: 120, height: 108)      // floating
@@ -300,10 +313,11 @@ final class PetView: NSView {
     }
 
     private func drawText() {
-        func put(_ s: String, _ r: NSRect, _ font: NSFont, _ color: NSColor, right: Bool = false) {
+        func put(_ s: String, _ r: NSRect, _ font: NSFont, _ color: NSColor, right: Bool = false, terminal: Bool = false) {
             let style = NSMutableParagraphStyle(); style.lineBreakMode = .byTruncatingTail; style.alignment = right ? .right : .left
             let h = ceil(font.ascender - font.descender)
             let line = NSMutableAttributedString(attributedString: AntigravityLogo.fill(s, font, faded: state.hovering && color == Self.quiet))
+            if terminal { TerminalIcon.put(before: line, font, color) }
             line.addAttributes([.font: font, .foregroundColor: color, .paragraphStyle: style], range: NSRange(location: 0, length: line.length))
             line.draw(in: NSRect(x: r.minX, y: r.midY - h / 2, width: r.width, height: h + 1))
         }
@@ -338,7 +352,7 @@ final class PetView: NSView {
             case .working: ("Working", Self.quiet, Self.quiet)
             }
             let title = row.session.app == .antigravity ? AntigravityLogo.mark + (AntigravityLogo.image == nil ? ": " : "  ") : row.session.host.map { SSHHosts.shortName($0) + ": " } ?? ""
-            put(title + row.session.name, NSRect(x: r.minX, y: r.minY, width: r.width - 72, height: r.height), Self.font(13, .medium), name)
+            put(title + row.session.name, NSRect(x: r.minX, y: r.minY, width: r.width - 72, height: r.height), Self.font(13, .medium), name, terminal: row.session.host != nil)
             put(word, NSRect(x: r.maxX - 66, y: r.minY, width: 66, height: r.height), Self.font(12, .medium), color, right: true)
         }
     }
