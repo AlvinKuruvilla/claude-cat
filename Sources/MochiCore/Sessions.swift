@@ -1,8 +1,9 @@
 import Foundation
 
-/// One open Claude Code session, as Claude Code itself records it in ~/.claude/sessions.
+/// One open Claude Code session, as Claude Code itself records it in ~/.claude/sessions, or one Antigravity conversation.
 public struct Session: Equatable {
     public enum Status: String { case busy, shell, idle, waiting }
+    public enum App { case claude, antigravity }
 
     public let id: String
     public let pid: Int32
@@ -18,10 +19,11 @@ public struct Session: Equatable {
     public let onScreen: Bool
     /// The SSH host it runs on, as the user typed it, or nil on this Mac. pid belongs to that computer.
     public let host: String?
+    public let app: App
 
-    public init(id: String, pid: Int32, name: String, status: Status, appSessionID: String? = nil, asks: Bool = false, opened: Bool = false, onScreen: Bool = false, host: String? = nil) {
+    public init(id: String, pid: Int32, name: String, status: Status, appSessionID: String? = nil, asks: Bool = false, opened: Bool = false, onScreen: Bool = false, host: String? = nil, app: App = .claude) {
         self.id = id; self.pid = pid; self.name = name; self.status = status; self.appSessionID = appSessionID
-        self.asks = asks; self.opened = opened; self.onScreen = onScreen; self.host = host
+        self.asks = asks; self.opened = opened; self.onScreen = onScreen; self.host = host; self.app = app
     }
 
     public var needsYou: Bool { status == .waiting || (status != .busy && asks) }
@@ -139,11 +141,11 @@ public final class SessionReader {
     }
 
     /// nil means the files can't be understood, which must never look like "nothing is waiting".
-    /// remote: sessions on SSH hosts, or nil if there are no hosts. With hosts, this Mac needn't have run Claude Code itself.
-    public func read(remote: [Session]? = nil, now: Date = Date()) -> [Session]? {
+    /// others: sessions on SSH hosts and in Antigravity, or nil if neither is in use. With them, this Mac needn't have run Claude Code itself.
+    public func read(others: [Session]? = nil, now: Date = Date()) -> [Session]? {
         let names: [String]
         if let found = try? FileManager.default.contentsOfDirectory(atPath: folder.path) { names = found }
-        else if remote != nil, !FileManager.default.fileExists(atPath: folder.path) { names = [] }
+        else if others != nil, !FileManager.default.fileExists(atPath: folder.path) { names = [] }
         else { return nil }
         let files = names.compactMap { file -> StatusFiles.File? in
             guard file.hasSuffix(".json"), let pid = Int32(file.dropLast(5)), let started = processStart(pid) else { return nil }
@@ -151,7 +153,7 @@ public final class SessionReader {
         }
         guard let local = statusFiles.read(files, now: now) else { return nil }
         var known = Set(local.map(\.id)) // one computer can be listed under two names
-        return addAppRecords(to: local + (remote ?? []).filter { known.insert($0.id).inserted })
+        return addAppRecords(to: local + (others ?? []).filter { known.insert($0.id).inserted })
     }
 
     private func addAppRecords(to sessions: [Session]) -> [Session] {
@@ -161,7 +163,7 @@ public final class SessionReader {
         return zip(sessions, records).map { s, r in
             guard let r else { return s }
             return Session(id: s.id, pid: s.pid, name: s.name, status: s.status, appSessionID: s.appSessionID,
-                           asks: r.asks, opened: r.focused > r.turnEnded, onScreen: r.focused > 0 && r.focused == latest, host: s.host)
+                           asks: r.asks, opened: r.focused > r.turnEnded, onScreen: r.focused > 0 && r.focused == latest, host: s.host, app: s.app)
         }
     }
 

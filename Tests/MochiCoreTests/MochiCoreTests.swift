@@ -1,3 +1,4 @@
+import SQLite3
 import XCTest
 @testable import MochiCore
 
@@ -211,9 +212,9 @@ final class SSHTests: XCTestCase {
         let away = Session(id: "r", pid: 7, name: "R", status: .busy, host: "devbox")
         let reader = SessionReader(folder: folder) { _ in 999 }
         try Data(json("l", "idle").utf8).write(to: folder.appendingPathComponent("7.json"))
-        XCTAssertEqual(reader.read(remote: [away, away, Session(id: "l", pid: 7, name: "L", status: .busy, host: "me")])?.map(\.id), ["l", "r"])
+        XCTAssertEqual(reader.read(others: [away, away, Session(id: "l", pid: 7, name: "L", status: .busy, host: "me")])?.map(\.id), ["l", "r"])
         let none = SessionReader(folder: folder.appendingPathComponent("nope"))
-        XCTAssertNil(none.read()); XCTAssertEqual(none.read(remote: [away]), [away])
+        XCTAssertNil(none.read()); XCTAssertEqual(none.read(others: [away]), [away])
     }
     func testTypedHostsCannotBecomeOptions() {
         let hosts = SSHHosts()
@@ -276,6 +277,105 @@ final class SSHTests: XCTestCase {
     }
 }
 
+final class AntigravityTests: XCTestCase {
+    let t = Date(timeIntervalSince1970: 1_000)
+    var folder: URL!, file: URL!, db: OpaquePointer?
+    let waiting = Data([0x10, 0x0c, 0x42, 0x02, 0x08, 0x01]), calm = Data([0x10, 0x0c, 0x4a, 0x02, 0x40, 0x42])
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        file = folder.appendingPathComponent("conversation_summaries.db")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+    override func tearDown() { sqlite3_close(db); db = nil; try? FileManager.default.removeItem(at: folder) }
+
+    func run(_ sql: String) { XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK, sql) }
+    /// Kept open and in WAL mode, like the real one while Antigravity runs.
+    func make() {
+        XCTAssertEqual(sqlite3_open(file.path, &db), SQLITE_OK)
+        run("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0")
+        run("CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, parent_conversation_id text NOT NULL DEFAULT '', title text NOT NULL DEFAULT '', workspace_uris text NOT NULL DEFAULT '', status text NOT NULL DEFAULT '', not_fully_idle numeric NOT NULL DEFAULT 0, killed numeric NOT NULL DEFAULT 0, raw_summary blob)")
+    }
+    func put(_ id: String, _ status: String, parent: String = "", title: String? = nil, folders: String = "", more: Bool = false, killed: Bool = false, _ summary: Data? = nil) {
+        let hex = (summary ?? calm).map { String(format: "%02x", $0) }.joined()
+        run("INSERT OR REPLACE INTO conversation_summaries VALUES ('\(id)', '\(parent)', '\(title ?? id.uppercased())', '\(folders)', 'CASCADE_RUN_STATUS_\(status)', \(more ? 1 : 0), \(killed ? 1 : 0), x'\(hex)')")
+    }
+
+    func testReadsWhatEachConversationIsDoing() throws {
+        make()
+        put("a", "RUNNING"); put("b", "IDLE"); put("c", "RUNNING", waiting); put("d", "IDLE", more: true); put("e", "RUNNING", killed: true, waiting)
+        let s = try XCTUnwrap(AntigravityReader(file: file) { true }.read()).sorted { $0.id < $1.id }
+        XCTAssertEqual(s.map(\.id), ["a", "b", "c", "d"]); XCTAssertEqual(s.map(\.status), [.busy, .idle, .waiting, .busy])
+        XCTAssertEqual(s[0].name, "A"); XCTAssertEqual(s[0].app, .antigravity); XCTAssertNil(s[0].link)
+    }
+    func testAHelperSpeaksThroughItsConversation() throws {
+        make()
+        put("a", "IDLE"); put("a1", "IDLE", parent: "a"); put("a2", "RUNNING", parent: "a1", waiting)
+        put("b", "IDLE"); put("b1", "RUNNING", parent: "b"); put("x", "RUNNING", parent: "gone", waiting)
+        let s = try XCTUnwrap(AntigravityReader(file: file) { true }.read()).sorted { $0.id < $1.id }
+        XCTAssertEqual(s.map(\.id), ["a", "b"]); XCTAssertEqual(s.map(\.status), [.waiting, .busy])
+    }
+    func testNamelessConversationsGoByTheirFolder() throws {
+        make()
+        put("a", "IDLE", title: "", folders: #"["file:///Users/me/my%20site"]"#); put("b", "IDLE", title: "")
+        XCTAssertEqual(try XCTUnwrap(AntigravityReader(file: file) { true }.read()).sorted { $0.id < $1.id }.map(\.name), ["my site", "New conversation"])
+    }
+    func testSeesChangesAndForgetsThemWhenAntigravityQuits() {
+        make(); put("a", "RUNNING")
+        var open = true
+        let reader = AntigravityReader(file: file) { open }
+        XCTAssertEqual(reader.read()?.map(\.status), [.busy])
+        put("a", "RUNNING", waiting)
+        XCTAssertEqual(reader.read()?.map(\.status), [.waiting])
+        open = false
+        XCTAssertEqual(reader.read(), [], "it can't be running if the app isn't")
+        open = true
+        XCTAssertEqual(reader.read()?.map(\.status), [.waiting])
+    }
+    /// Antigravity removes the "-wal" and "-shm" files when it has nothing to write, though the app is still open.
+    func testReadsWhileAntigravityHasTheFileClosed() {
+        make(); put("a", "IDLE"); put("b", "RUNNING", waiting)
+        run("PRAGMA wal_checkpoint(TRUNCATE)"); sqlite3_close(db); db = nil
+        for end in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: file.path + end) }
+        let reader = AntigravityReader(file: file) { true }
+        XCTAssertEqual(reader.read(now: t)?.count, 2)
+        _ = reader.read(now: t + 12); XCTAssertFalse(reader.trouble)
+        XCTAssertEqual(sqlite3_open(file.path, &db), SQLITE_OK); put("c", "RUNNING")
+        XCTAssertEqual(reader.read(now: t + 13)?.count, 3, "and goes back to following it live")
+    }
+    func testNotInstalledIsNotTrouble() {
+        let reader = AntigravityReader(file: file) { true }
+        XCTAssertNil(reader.read()); XCTAssertFalse(reader.trouble)
+    }
+    func testSaysSoWhenItStaysUnreadable() {
+        make(); put("a", "RUNNING")
+        let reader = AntigravityReader(file: file) { true }
+        XCTAssertEqual(reader.read(now: t)?.count, 1)
+        put("a", "PONDERING")
+        XCTAssertEqual(reader.read(now: t + 1)?.count, 1); XCTAssertFalse(reader.trouble)
+        XCTAssertEqual(reader.read(now: t + 12), []); XCTAssertTrue(reader.trouble)
+        put("a", "IDLE")
+        XCTAssertEqual(reader.read(now: t + 13)?.count, 1); XCTAssertFalse(reader.trouble)
+        run("ALTER TABLE conversation_summaries RENAME TO other")
+        _ = reader.read(now: t + 14); _ = reader.read(now: t + 30)
+        XCTAssertTrue(reader.trouble)
+    }
+    func testWaitingStepsAreFoundOnlyAtTheTop() {
+        XCTAssertEqual(AntigravityReader.hasWaitingSteps(waiting), true)
+        XCTAssertEqual(AntigravityReader.hasWaitingSteps(calm), false)
+        XCTAssertEqual(AntigravityReader.hasWaitingSteps(Data()), false)
+        for odd in [[0x42, 0x7f, 0x01], [0x10], [0x00, 0x00], [0x11, 0x01]] as [[UInt8]] { XCTAssertNil(AntigravityReader.hasWaitingSteps(Data(odd))) }
+    }
+    func testOnlyTheAppInFrontKeepsQuiet() {
+        for (front, mood) in [(Session.App.claude, "done"), (.antigravity, "sleeping")] {
+            func s(_ status: Session.Status) -> Session { Session(id: "a", pid: 0, name: "a", status: status, app: .antigravity) }
+            let m = MoodTracker()
+            m.update([s(.busy)], now: t, inFront: front); m.update([s(.idle)], now: t + 1, inFront: front)
+            XCTAssertEqual(m.update([s(.idle)], now: t + 4, inFront: front), mood == "done" ? .done(s(.idle)) : .sleeping)
+        }
+    }
+}
+
 final class MoodTests: XCTestCase {
     let t = Date(timeIntervalSince1970: 1_000)
     func s(_ id: String, _ status: Session.Status) -> Session { Session(id: id, pid: 1, name: id, status: status) }
@@ -310,7 +410,7 @@ final class MoodTests: XCTestCase {
     }
     func testQuestionAlreadyOnScreenDoesNotDropDown() {
         XCTAssertEqual(MoodTracker().update([asks("a", opened: true)], now: t), .stillWaiting)
-        XCTAssertEqual(MoodTracker().update([asks("a", onScreen: true)], now: t, quietDone: true), .stillWaiting)
+        XCTAssertEqual(MoodTracker().update([asks("a", onScreen: true)], now: t, inFront: .claude), .stillWaiting)
         XCTAssertEqual(MoodTracker().update([asks("a", onScreen: true)], now: t), .needsYou(asks("a", onScreen: true), more: 0), "Claude is not in front")
     }
     func testPermissionStaysOpenEvenWhenLookedAt() {
@@ -337,7 +437,7 @@ final class MoodTests: XCTestCase {
     func testQuietDoneOnlyGoesInTheList() {
         let m = MoodTracker()
         m.update([s("a", .busy)], now: t); m.update([s("a", .shell)], now: t + 1)
-        XCTAssertEqual(m.update([s("a", .shell)], now: t + 4, quietDone: true), .sleeping)
+        XCTAssertEqual(m.update([s("a", .shell)], now: t + 4, inFront: .claude), .sleeping)
         XCTAssertEqual(m.finished.count, 1)
     }
     func testDroppedConnectionHidesASessionButRemembersIt() {

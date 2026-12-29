@@ -25,15 +25,17 @@ let appFolder = test?.appendingPathComponent("app") ?? home.appendingPathCompone
 let hosts = SSHHosts()
 if test == nil { hosts.set(UserDefaults.standard.string(forKey: PetController.hostsKey) ?? "") }
 
+let antigravity = test == nil ? AntigravityReader { !NSRunningApplication.runningApplications(withBundleIdentifier: AntigravityReader.appID).isEmpty } : nil
+
 // Prints what Mochi sees right now, to compare with Claude's sidebar.
 if CommandLine.arguments.contains("--list") {
     let giveUp = Date().addingTimeInterval(15)
     repeat { hosts.update(); RunLoop.current.run(until: Date().addingTimeInterval(0.1)) } while !hosts.settled() && Date() < giveUp
-    let remote = hosts.sessions()
+    let others = [hosts.sessions(), antigravity?.read()].compactMap { $0 }
     for (host, why) in hosts.trouble() { print("no answer", "\(host): \(why)") }
     hosts.stop()
-    guard let sessions = SessionReader(folder: sessionsFolder, appFolder: appFolder).read(remote: remote) else { print("Can't read Claude sessions"); exit(1) }
-    for s in sessions.sorted(by: { $0.name < $1.name }) { print(s.needsYou ? "NEEDS YOU" : s.status == .busy ? "working  " : "idle     ", s.name + (s.host.map { " (\($0))" } ?? "")) }
+    guard let sessions = SessionReader(folder: sessionsFolder, appFolder: appFolder).read(others: others.isEmpty ? nil : others.flatMap { $0 }) else { print("Can't read Claude sessions"); exit(1) }
+    for s in sessions.sorted(by: { $0.name < $1.name }) { print(s.needsYou ? "NEEDS YOU" : s.status == .busy ? "working  " : "idle     ", s.name + (s.app == .antigravity ? " (Antigravity)" : s.host.map { " (\($0))" } ?? "")) }
     exit(0)
 }
 
@@ -55,6 +57,6 @@ if let i = CommandLine.arguments.firstIndex(of: "--login") {
     exit(0)
 }
 
-let controller = PetController(folder: sessionsFolder, appFolder: appFolder, hosts: hosts)
+let controller = PetController(folder: sessionsFolder, appFolder: appFolder, hosts: hosts, antigravity: antigravity)
 app.delegate = controller
 app.run()

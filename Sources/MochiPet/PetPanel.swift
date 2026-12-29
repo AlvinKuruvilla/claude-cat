@@ -16,7 +16,7 @@ final class PetPanel: NSPanel {
 }
 
 final class PetController: NSObject, NSApplicationDelegate {
-    private let panel = PetPanel(), view = PetView(), reader: SessionReader, hosts: SSHHosts
+    private let panel = PetPanel(), view = PetView(), reader: SessionReader, hosts: SSHHosts, antigravity: AntigravityReader?
     private let tracker = MoodTracker()
     private let defaults = UserDefaults.standard
     private var state = PetState()
@@ -34,7 +34,9 @@ final class PetController: NSObject, NSApplicationDelegate {
 
     private let claudeID = "com.anthropic.claudefordesktop"
 
-    init(folder: URL, appFolder: URL?, hosts: SSHHosts) { reader = SessionReader(folder: folder, appFolder: appFolder); self.hosts = hosts }
+    init(folder: URL, appFolder: URL?, hosts: SSHHosts, antigravity: AntigravityReader?) {
+        reader = SessionReader(folder: folder, appFolder: appFolder); self.hosts = hosts; self.antigravity = antigravity
+    }
 
     func applicationWillTerminate(_ note: Notification) { hosts.stop() }
 
@@ -66,9 +68,14 @@ final class PetController: NSObject, NSApplicationDelegate {
     // MARK: Sessions
 
     private func refresh() {
-        let claudeInFront = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == claudeID
+        let inFront: Session.App? = switch NSWorkspace.shared.frontmostApplication?.bundleIdentifier {
+        case claudeID: .claude
+        case AntigravityReader.appID: .antigravity
+        default: nil
+        }
         hosts.update()
-        var mood = tracker.update(reader.read(remote: hosts.sessions()), outOfReach: hosts.outOfReach(), quietDone: claudeInFront)
+        let others = [hosts.sessions(), antigravity?.read()].compactMap { $0 }
+        var mood = tracker.update(reader.read(others: others.isEmpty ? nil : others.flatMap { $0 }), outOfReach: hosts.outOfReach(), inFront: inFront)
         if let until = mutedUntil {
             if until <= Date() { mutedUntil = nil }
             else if mood != .confused { mood = tracker.working.isEmpty ? .sleeping : .working }
@@ -78,7 +85,7 @@ final class PetController: NSObject, NSApplicationDelegate {
         next.mood = mood
         next.rows = mood == .confused ? [] : tracker.waiting.map { .init(session: $0, kind: .waiting) }
             + tracker.finished.map { .init(session: $0, kind: .done) } + tracker.working.map { .init(session: $0, kind: .working) }
-        next.unreachable = hosts.trouble().map { SSHHosts.shortName($0.host) }
+        next.unreachable = hosts.trouble().map { SSHHosts.shortName($0.host) } + (antigravity?.trouble == true ? [AntigravityLogo.mark] : [])
         guard next != state else { return }
         state = next
         place(animated: true)
@@ -92,7 +99,9 @@ final class PetController: NSObject, NSApplicationDelegate {
             return
         }
         tracker.seen(session.id)
-        if let link = session.link { NSWorkspace.shared.open(link) }
+        // Antigravity has no link to one conversation, so this is as close as it gets.
+        if session.app == .antigravity { NSRunningApplication.runningApplications(withBundleIdentifier: AntigravityReader.appID).first?.activate() }
+        else if let link = session.link { NSWorkspace.shared.open(link) }
         else if let host = session.host { _ = SSHHosts.connections(to: host, in: Self.processList()).first(where: Self.bringForward) }
         else { Self.bringForward(ownerOf: session.pid) }
         state.hovering = false

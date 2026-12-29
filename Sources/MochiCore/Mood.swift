@@ -31,10 +31,10 @@ public final class MoodTracker {
 
     public init() {}
 
-    /// quietDone: the Claude app is in front, so finished sessions aren't announced and the one on screen counts as seen.
+    /// inFront: the app the user is looking at. Its finished sessions aren't announced, and the one on screen counts as seen.
     /// outOfReach: sessions on an SSH host that isn't answering. They aren't shown, but what they were doing is remembered.
     @discardableResult
-    public func update(_ sessions: [Session]?, outOfReach: Set<String> = [], now: Date = Date(), quietDone: Bool = false) -> Mood {
+    public func update(_ sessions: [Session]?, outOfReach: Set<String> = [], now: Date = Date(), inFront: Session.App? = nil) -> Mood {
         guard let sessions else { mood = .confused; return mood }
         let open = Set(sessions.map(\.id)).union(outOfReach)
         for s in sessions {
@@ -43,7 +43,7 @@ public final class MoodTracker {
                 forget(s.id)
                 // A permission request blocks Claude, so it stays open. A question can rest once it has been seen.
                 if s.status == .waiting { looked.remove(s.id) }
-                else if s.opened || (quietDone && s.onScreen) { looked.insert(s.id) }
+                else if s.opened || (s.app == inFront && s.onScreen) { looked.insert(s.id) }
             } else {
                 waitingSince[s.id] = nil
                 looked.remove(s.id)
@@ -52,7 +52,7 @@ public final class MoodTracker {
                 if let quiet = wentQuiet[s.id], now.timeIntervalSince(quiet) >= Self.settleTime {
                     wentQuiet[s.id] = nil
                     finishedAt[s.id] = now
-                    if !quietDone { announceUntil[s.id] = now.addingTimeInterval(Self.doneShowsFor) }
+                    if s.app != inFront { announceUntil[s.id] = now.addingTimeInterval(Self.doneShowsFor) }
                 }
             }
             last[s.id] = s.status

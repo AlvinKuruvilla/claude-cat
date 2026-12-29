@@ -7,7 +7,7 @@ struct PetState: Equatable {
     var rows: [Row] = []
     var hovering = false
     var docked = true
-    /// SSH hosts whose sessions can't be shown right now.
+    /// SSH hosts, or Antigravity, whose sessions can't be shown right now.
     var unreachable: [String] = []
 
     struct Row: Equatable { let session: Session; let kind: Kind }
@@ -22,7 +22,7 @@ struct PetState: Equatable {
         case .working, .sleeping, .stillWaiting: return nil
         }
     }
-    private static func place(_ s: Session) -> String { s.host.map { " on " + SSHHosts.shortName($0) } ?? "" }
+    private static func place(_ s: Session) -> String { s.app == .antigravity ? " in " + AntigravityLogo.mark : s.host.map { " on " + SSHHosts.shortName($0) } ?? "" }
     var subject: Session? {
         switch mood {
         case .needsYou(let s, _), .done(let s): return s
@@ -34,6 +34,27 @@ struct PetState: Equatable {
     static func == (a: PetState, b: PetState) -> Bool {
         a.mood == b.mood && a.rows == b.rows && a.hovering == b.hovering && a.docked == b.docked && a.unreachable == b.unreachable
     }
+}
+
+/// Antigravity's logo, taken from the app on this Mac, and a character that stands for it in a line of text.
+enum AntigravityLogo {
+    static let mark = "\u{FFFC}"
+    static let image = NSWorkspace.shared.urlForApplication(withBundleIdentifier: AntigravityReader.appID).map { NSWorkspace.shared.icon(forFile: $0.path) }
+
+    /// The line with the logo in it, or the name if there is no logo to be had.
+    static func fill(_ line: String, _ font: NSFont, faded: Bool) -> NSAttributedString {
+        guard line.contains(mark), let image else { return NSAttributedString(string: spelled(line)) }
+        let size = ceil(font.capHeight * 1.8), logo = NSTextAttachment()
+        logo.image = !faded ? image : NSImage(size: NSSize(width: size, height: size), flipped: false) { image.draw(in: $0, from: .zero, operation: .sourceOver, fraction: 0.55); return true }
+        logo.bounds = NSRect(x: 0, y: (font.capHeight - size) / 2, width: size, height: size)
+        let filled = NSMutableAttributedString()
+        for (i, part) in line.components(separatedBy: mark).enumerated() {
+            if i > 0 { filled.append(NSAttributedString(attachment: logo)) }
+            filled.append(NSAttributedString(string: part))
+        }
+        return filled
+    }
+    static func spelled(_ line: String) -> String { line.replacingOccurrences(of: mark, with: "Antigravity") }
 }
 
 /// Where things go. All rects are in the view's coordinates, top left first.
@@ -282,8 +303,9 @@ final class PetView: NSView {
         func put(_ s: String, _ r: NSRect, _ font: NSFont, _ color: NSColor, right: Bool = false) {
             let style = NSMutableParagraphStyle(); style.lineBreakMode = .byTruncatingTail; style.alignment = right ? .right : .left
             let h = ceil(font.ascender - font.descender)
-            (s as NSString).draw(in: NSRect(x: r.minX, y: r.midY - h / 2, width: r.width, height: h + 1),
-                                 withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
+            let line = NSMutableAttributedString(attributedString: AntigravityLogo.fill(s, font, faded: state.hovering && color == Self.quiet))
+            line.addAttributes([.font: font, .foregroundColor: color, .paragraphStyle: style], range: NSRange(location: 0, length: line.length))
+            line.draw(in: NSRect(x: r.minX, y: r.midY - h / 2, width: r.width, height: h + 1))
         }
         let t = layout_.text, yellow = Self.yellow
         guard state.hovering else {
@@ -315,7 +337,7 @@ final class PetView: NSView {
             case .done: ("Done", NSColor(white: 0.85, alpha: 1), .white)
             case .working: ("Working", Self.quiet, Self.quiet)
             }
-            let title = row.session.host.map { SSHHosts.shortName($0) + ": " } ?? ""
+            let title = row.session.app == .antigravity ? AntigravityLogo.mark + (AntigravityLogo.image == nil ? ": " : "  ") : row.session.host.map { SSHHosts.shortName($0) + ": " } ?? ""
             put(title + row.session.name, NSRect(x: r.minX, y: r.minY, width: r.width - 72, height: r.height), Self.font(13, .medium), name)
             put(word, NSRect(x: r.maxX - 66, y: r.minY, width: 66, height: r.height), Self.font(12, .medium), color, right: true)
         }
@@ -326,9 +348,9 @@ final class PetView: NSView {
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
     override func accessibilityLabel() -> String? {
-        if let m = state.message { return "claude-cat. \(m.title) \(m.detail)" }
+        if let m = state.message { return AntigravityLogo.spelled("claude-cat. \(m.title) \(m.detail)") }
         if state.mood == .stillWaiting { return "claude-cat. A session is still waiting for your answer" }
-        return state.mood == .working ? "claude-cat. Claude is working" : "claude-cat. Nothing needs you"
+        return state.mood == .working ? "claude-cat. A session is working" : "claude-cat. Nothing needs you"
     }
     override func accessibilityPerformPress() -> Bool { onOpen?(state.subject); return true }
 }
