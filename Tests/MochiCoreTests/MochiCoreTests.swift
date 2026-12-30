@@ -229,6 +229,29 @@ final class SSHTests: XCTestCase {
         XCTAssertEqual(Session(id: "l", pid: 9, name: "L", status: .idle, remoteControlID: "session_01Ab").ways, [.process(9)], "on this Mac")
         XCTAssertEqual(Session(id: "l", pid: 9, name: "L", status: .idle, appSessionID: "local_dd").ways.count, 1)
     }
+    /// A thread that runs "claude -p" passes on its entrypoint, but not its ID.
+    func testAHelperOpensTheSessionThatStartedIt() throws {
+        let inApp = #","entrypoint":"claude-desktop""#, link = URL(string: "claude://claude.ai/epitaxy/local_aa")!
+        var feed = RemoteFeed(host: "pc")
+        let lines = look("1 - " + json("thread", "busy", pid: 1, more: inApp + #","hostSessionId":"local_aa""#), "2 - " + json("tmp", "busy", pid: 2, more: inApp),
+                         "3 - " + json("tmp of tmp", "busy", pid: 3, more: inApp), "4 - " + json("other", "busy", pid: 4), "claude-cat parents 2:1 3:2 4:99")
+        guard case .sessions(let found)? = feed.add(lines, now: t) else { return XCTFail() }
+        XCTAssertEqual(found.map(\.startedBy), [nil, "thread", "tmp", nil])
+        let records = folder.appendingPathComponent("app/account/org")
+        try FileManager.default.createDirectory(at: records, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: records.appendingPathComponent("local_aa.json"))
+        let all = SessionReader(folder: folder.appendingPathComponent("nope"), appFolder: folder.appendingPathComponent("app")).read(others: found)
+        XCTAssertEqual(all?.map(\.ways), [[.link(link)], [.link(link)], [.link(link)], [.sshWindow("pc")]]); XCTAssertEqual(all?.map(\.id), found.map(\.id))
+        guard case .sessions(let later)? = feed.add(look("2 - " + json("tmp", "busy", pid: 2)), now: t) else { return XCTFail() }
+        XCTAssertNil(later.first?.startedBy, "a number may be used again")
+    }
+    func testAHelperOnThisMacDoesToo() throws {
+        try Data(json("thread", "busy", pid: 1, more: #","hostSessionId":"local_aa""#).utf8).write(to: folder.appendingPathComponent("1.json"))
+        try Data(json("tmp", "busy", pid: 5).utf8).write(to: folder.appendingPathComponent("5.json"))
+        let up: [Int32: Int32] = [5: 4, 4: 3, 3: 1]
+        let s = SessionReader(folder: folder, processParent: { up[$0] }) { _ in 999 }.read()?.sorted { $0.pid < $1.pid }
+        XCTAssertEqual(s?.map(\.link?.lastPathComponent), ["local_aa", "local_aa"])
+    }
     func testReaderAddsRemoteSessionsOnce() throws {
         let away = Session(id: "r", pid: 7, name: "R", status: .busy, host: "devbox")
         let reader = SessionReader(folder: folder) { _ in 999 }

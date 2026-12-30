@@ -95,9 +95,7 @@ final class PetController: NSObject, NSApplicationDelegate {
 
     private func open(_ session: Session?) {
         guard let session else {
-            if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: claudeID) {
-                NSWorkspace.shared.openApplication(at: app, configuration: .init())
-            }
+            Self.openApp(claudeID)
             return
         }
         guard go(to: session) || session.host == nil else {
@@ -115,10 +113,13 @@ final class PetController: NSObject, NSApplicationDelegate {
     /// Whether anything came forward.
     private func go(to session: Session) -> Bool {
         // Antigravity has no link to one conversation, so this is as close as it gets.
-        if session.app == .antigravity { return NSRunningApplication.runningApplications(withBundleIdentifier: AntigravityReader.appID).first?.activate() ?? false }
+        if session.app == .antigravity { return Self.openApp(AntigravityReader.appID) }
         return session.ways.contains { way in
             switch way {
-            case .link(let url): return NSWorkspace.shared.open(url)
+            case .link(let url):
+                guard NSWorkspace.shared.open(url) else { return false }
+                Self.bringForward(claudeID) // if it isn't running yet, opening the link starts it
+                return true
             case .process(let pid): return Self.bringForward(ownerOf: pid)
             // The Claude app keeps connections of its own to a host. Bringing it forward would only show whichever thread was open.
             case .sshWindow(let host): return SSHHosts.connections(to: host, in: Self.processList()).contains { Self.bringForward(ownerOf: $0, unless: claudeID) }
@@ -126,13 +127,26 @@ final class PetController: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Like a click in the Dock: this also brings back a window that was closed.
+    @discardableResult
+    private static func openApp(_ id: String) -> Bool {
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return false }
+        NSWorkspace.shared.openApplication(at: app, configuration: .init())
+        bringForward(id)
+        return true
+    }
+    /// Without all its windows, macOS can make an app active and leave it behind the others, or in a full-screen space nobody is looking at.
+    @discardableResult
+    private static func bringForward(_ id: String) -> Bool { NSRunningApplication.runningApplications(withBundleIdentifier: id).first.map(bringForward) ?? false }
+    private static func bringForward(_ app: NSRunningApplication) -> Bool { app.activate(options: .activateAllWindows) }
+
     /// A terminal session has no link, so find the terminal app it is running in.
     private static func bringForward(ownerOf pid: Int32, unless skipped: String? = nil) -> Bool {
         var pid = pid
         for _ in 0..<12 where pid > 1 {
             if let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular {
                 guard skipped == nil || app.bundleIdentifier != skipped else { return false }
-                app.activate(); return true
+                return bringForward(app)
             }
             var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
             var mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]

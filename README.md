@@ -54,7 +54,7 @@ Their sessions join the list with a terminal icon and the computer's name in fro
 - Each computer has to let you in without asking anything, so use an SSH key, and connect once in a terminal first to accept the computer's own key. Nothing needs installing on it.
 - If the cat can't check a computer, the list says so. Right-click the cat to see why.
 - Clicking a session opens it if the Claude app on this Mac has it. For one in a terminal, it brings forward the terminal app connected to that computer, as long as you connected with the same name you gave the cat. Failing that, it opens the session through Remote Control, if that is on.
-- If there is no way to reach it from this Mac, the cat says "Open this one on devbox". A session that a script started with `claude -p` has no window anywhere, so it says "Runs in the background on devbox".
+- If there is no way to reach it from this Mac, the cat says "Open this one on devbox". A session that a script started with `claude -p` has no window anywhere, so it says "Runs in the background on devbox". If one of your sessions started it, the cat opens that session instead.
 
 ## Antigravity
 
@@ -87,7 +87,7 @@ claude-cat never opens your chats, and it only goes online if you add SSH hosts.
 
 If you use Antigravity, the cat also reads its summary of your conversations, `~/.gemini/antigravity/conversation_summaries.db`: each one's name, folder and status, and whether a step is waiting for you. That file also holds a search index of what was said, which the cat never reads.
 
-If you add SSH hosts, it keeps one connection open to each, using your Mac's own `ssh` and its settings. Over it, the cat reads that computer's `~/.claude/sessions/<pid>.json` files every two seconds. It changes nothing there and contacts nobody else.
+If you add SSH hosts, it keeps one connection open to each, using your Mac's own `ssh` and its settings. Over it, the cat reads that computer's `~/.claude/sessions/<pid>.json` files every two seconds, and checks which of those sessions started which. It changes nothing there and contacts nobody else.
 
 The only things it saves are the cat's position, whether it is in the notch, and your list of SSH hosts.
 

@@ -26,6 +26,8 @@ public struct Session: Equatable {
     public let missingHere: Bool
     /// Started by a script or another program ("claude -p"), so it has no window anywhere.
     public let inBackground: Bool
+    /// The session that started this one, such as a thread that runs "claude -p" itself.
+    public internal(set) var startedBy: String?
 
     public init(id: String, pid: Int32, name: String, status: Status, appSessionID: String? = nil, asks: Bool = false, opened: Bool = false, onScreen: Bool = false, host: String? = nil, app: App = .claude,
                 remoteControlID: String? = nil, missingHere: Bool = false, inBackground: Bool = false) {
@@ -50,6 +52,13 @@ public struct Session: Equatable {
         // One in the Claude app over there isn't in any terminal, so a window connected to that computer wouldn't show it.
         let window: [Way] = appSessionID == nil && !inBackground ? [.sshWindow(host)] : []
         return window + [Self.link(remoteControlID)].compactMap { $0.map(Way.link) }
+    }
+    /// A helper has no window of its own, so it opens the session that started it.
+    func opening(_ parent: Session) -> Session {
+        var s = Session(id: id, pid: parent.pid, name: name, status: status, appSessionID: parent.appSessionID, asks: asks, opened: opened, onScreen: onScreen, host: parent.host, app: app,
+                        remoteControlID: parent.remoteControlID, missingHere: parent.missingHere, inBackground: parent.inBackground)
+        s.startedBy = startedBy
+        return s
     }
     static func isAppID(_ id: String) -> Bool { id.range(of: "^local_[0-9a-f-]+$", options: .regularExpression) != nil }
     static func isRemoteControlID(_ id: String) -> Bool { id.range(of: "^session_[0-9A-Za-z_]+$", options: .regularExpression) != nil }
@@ -96,7 +105,8 @@ final class AppRecords {
 
 /// Makes sessions out of the contents of status files, wherever they came from.
 struct StatusFiles {
-    struct File { let name: String, processStarted: Double, data: Data? }
+    /// parent: the number of the nearest process above it that has a status file too.
+    struct File { let name: String, processStarted: Double, data: Data?; var parent: Int32? = nil }
     private enum Parsed { case session(Session, startedAt: Double), ignored, unknown }
 
     var host: String?
@@ -107,7 +117,7 @@ struct StatusFiles {
 
     /// files are those of running processes only. nil means they can't be understood.
     mutating func read(_ files: [File], now: Date) -> [Session]? {
-        var sessions: [Session] = [], sawUnknown = false
+        var sessions: [Session] = [], sawUnknown = false, parents: [String: Int32] = [:]
         for file in files {
             if let fresh = parse(file.data) { lastGood[file.name] = fresh; badSince[file.name] = nil }
             else {
@@ -119,7 +129,7 @@ struct StatusFiles {
             switch lastGood[file.name] {
             case .session(let s, let startedAt)?:
                 // A process much younger than the file has only inherited the number of a closed session.
-                if file.processStarted <= startedAt + 60 { sessions.append(s) }
+                if file.processStarted <= startedAt + 60 { sessions.append(s); parents[s.id] = file.parent }
             case .unknown?: sawUnknown = true
             case .ignored?, nil: break
             }
@@ -127,6 +137,8 @@ struct StatusFiles {
         let present = Set(files.map(\.name))
         lastGood = lastGood.filter { present.contains($0.key) }
         badSince = badSince.filter { present.contains($0.key) }
+        let ids = Dictionary(sessions.map { ($0.pid, $0.id) }, uniquingKeysWith: { a, _ in a })
+        for i in sessions.indices { sessions[i].startedBy = parents[sessions[i].id].flatMap { ids[$0] } }
         return sawUnknown ? nil : sessions
     }
 
@@ -152,12 +164,13 @@ struct StatusFiles {
 public final class SessionReader {
     private let folder: URL
     private let processStart: (Int32) -> Double?
+    private let processParent: (Int32) -> Int32?
     private let appRecords: AppRecords?
     private var statusFiles = StatusFiles()
 
     /// processStart gives when a process started (seconds since 1970), or nil if it isn't running.
-    public init(folder: URL, appFolder: URL? = nil, processStart: @escaping (Int32) -> Double? = SessionReader.systemProcessStart) {
-        self.folder = folder; self.processStart = processStart; appRecords = appFolder.map(AppRecords.init)
+    public init(folder: URL, appFolder: URL? = nil, processParent: @escaping (Int32) -> Int32? = SessionReader.systemProcessParent, processStart: @escaping (Int32) -> Double? = SessionReader.systemProcessStart) {
+        self.folder = folder; self.processStart = processStart; self.processParent = processParent; appRecords = appFolder.map(AppRecords.init)
     }
 
     /// nil means the files can't be understood, which must never look like "nothing is waiting".
@@ -167,13 +180,23 @@ public final class SessionReader {
         if let found = try? FileManager.default.contentsOfDirectory(atPath: folder.path) { names = found }
         else if others != nil, !FileManager.default.fileExists(atPath: folder.path) { names = [] }
         else { return nil }
+        let pids = Set(names.filter { $0.hasSuffix(".json") }.compactMap { Int32($0.dropLast(5)) })
         let files = names.compactMap { file -> StatusFiles.File? in
             guard file.hasSuffix(".json"), let pid = Int32(file.dropLast(5)), let started = processStart(pid) else { return nil }
-            return .init(name: file, processStarted: started, data: try? Data(contentsOf: folder.appendingPathComponent(file)))
+            return .init(name: file, processStarted: started, data: try? Data(contentsOf: folder.appendingPathComponent(file)),
+                         parent: sequence(first: pid, next: processParent).dropFirst().prefix(40).first(where: pids.contains))
         }
         guard let local = statusFiles.read(files, now: now) else { return nil }
         var known = Set(local.map(\.id)) // one computer can be listed under two names
-        return addAppRecords(to: local + (others ?? []).filter { known.insert($0.id).inserted })
+        return Self.openHelpersThroughTheirStarter(addAppRecords(to: local + (others ?? []).filter { known.insert($0.id).inserted }))
+    }
+
+    private static func openHelpersThroughTheirStarter(_ sessions: [Session]) -> [Session] {
+        let byID = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return sessions.map { s in
+            guard let top = sequence(first: s, next: { $0.startedBy.flatMap { byID[$0] } }).prefix(20).suffix(1).first, top.id != s.id else { return s }
+            return s.opening(top)
+        }
     }
 
     private func addAppRecords(to sessions: [Session]) -> [Session] {
@@ -193,10 +216,18 @@ public final class SessionReader {
     }
 
     public static func systemProcessStart(_ pid: Int32) -> Double? {
+        guard let t = process(pid)?.kp_proc.p_un.__p_starttime else { return nil }
+        return Double(t.tv_sec) + Double(t.tv_usec) / 1_000_000
+    }
+    /// nil at the top, or if it isn't running.
+    public static func systemProcessParent(_ pid: Int32) -> Int32? {
+        guard let parent = process(pid)?.kp_eproc.e_ppid, parent > 1 else { return nil }
+        return parent
+    }
+    private static func process(_ pid: Int32) -> kinfo_proc? {
         var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
         var mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
         guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
-        let t = info.kp_proc.p_un.__p_starttime
-        return Double(t.tv_sec) + Double(t.tv_usec) / 1_000_000
+        return info
     }
 }

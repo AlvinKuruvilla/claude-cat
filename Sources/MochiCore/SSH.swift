@@ -6,20 +6,31 @@ struct RemoteFeed {
     enum Update: Equatable { case sessions([Session]), noFolder, unreadable, tooMuch }
 
     /// Runs on the host in plain sh, reading only. Like the reader on this Mac, it opens "<pid>.json" and nothing else.
+    /// awk names, for each session, the nearest process above it that is a session too.
     /// It stops by itself: once the connection is gone, printing fails.
     static let script = """
     while :; do
       echo 'claude-cat begin' || exit
       if cd "$HOME/.claude/sessions" 2>/dev/null; then
+        s=
         for f in *.json; do
           p=${f%.json}
           case $p in ''|*[!0-9]*) continue;; esac
           kill -0 "$p" 2>/dev/null || continue
+          s="$s $p"
           t=$(ps -o etime= -p "$p" 2>/dev/null | tr -d ' ')
           printf '%s %s ' "$p" "${t:--}" || exit
           tr -d '\\r\\n' <"$f"
           echo
         done
+        ps -Ao pid=,ppid= 2>/dev/null | awk -v s="$s" '
+          BEGIN { n = split(s, a, " "); for (i = 1; i <= n; i++) w[a[i]] = 1 }
+          { up[$1] = $2 }
+          END {
+            printf "claude-cat parents"
+            for (i = 1; i <= n; i++) { p = up[a[i]]; for (k = 0; k < 40 && p > 1; k++) { if (p in w) { printf " %s:%s", a[i], p; break } p = up[p] } }
+            print ""
+          }' 2>/dev/null
         echo "claude-cat end $(date +%s)" || exit
       else
         echo 'claude-cat no-folder' || exit
@@ -32,6 +43,8 @@ struct RemoteFeed {
     private var files: StatusFiles
     private var rest = Data()
     private var batch: [(pid: String, age: Double?, data: Data)]? // nil until the first begin, so a chatty login script is skipped
+
+    private var parents: [String: Int32] = [:]
 
     init(host: String) { files = StatusFiles(host: host) }
 
@@ -52,11 +65,15 @@ struct RemoteFeed {
     private mutating func line(_ line: Data, now: Date) -> Update? {
         if line.starts(with: Data("claude-cat ".utf8)) {
             let word = String(decoding: line, as: UTF8.self).split(separator: " ")
-            defer { batch = word.dropFirst().first == "begin" ? [] : nil }
+            if word.count > 1, word[1] == "parents" {
+                for pair in word.dropFirst(2).map({ $0.split(separator: ":") }) where pair.count == 2 { parents[String(pair[0])] = Int32(pair[1]) }
+                return nil
+            }
+            defer { batch = word.dropFirst().first == "begin" ? [] : nil; parents = [:] }
             if word.count == 2, word[1] == "no-folder" { return .noFolder }
             guard word.count == 3, word[1] == "end", let clock = Double(word[2]), let batch else { return nil }
             // Ages are turned into times by the host's own clock, the one its files were written by.
-            let found = files.read(batch.map { .init(name: $0.pid, processStarted: $0.age.map { clock - $0 } ?? 0, data: $0.data) }, now: now)
+            let found = files.read(batch.map { .init(name: $0.pid, processStarted: $0.age.map { clock - $0 } ?? 0, data: $0.data, parent: parents[$0.pid]) }, now: now)
             return found.map { .sessions($0) } ?? .unreadable
         }
         let part = line.split(separator: 32, maxSplits: 2, omittingEmptySubsequences: false)
