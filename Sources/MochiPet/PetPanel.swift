@@ -30,6 +30,8 @@ final class PetController: NSObject, NSApplicationDelegate {
     /// Where on the cat it is being held while dragged.
     private var held = (x: 60.0, y: 10.0)
     private var displayAsleep = false
+    /// The display the docked cat is on. An ID, because macOS replaces its NSScreen objects when displays change.
+    private var homeID: CGDirectDisplayID?
     private var pollTimer: Timer?
     private var fadeTimer: Timer?
 
@@ -82,6 +84,7 @@ final class PetController: NSObject, NSApplicationDelegate {
             else if mood != .confused { mood = tracker.working.isEmpty ? .sleeping : .working }
         }
         if state.hovering, dragOffset == nil, !pointerInside { state.hovering = false; place(animated: true) }
+        if followFocus(), state.docked { place() } // not animated, or the cat would slide across both displays
         var next = state
         next.mood = mood
         next.rows = mood == .confused ? [] : tracker.waiting.map { .init(session: $0, kind: .waiting) }
@@ -166,21 +169,29 @@ final class PetController: NSObject, NSApplicationDelegate {
 
     // MARK: Placement
 
-    private var notchScreen: NSScreen? { NSScreen.screens.first { $0.safeAreaInsets.top > 0 } }
+    /// Makes the display with the keyboard focus the docked cat's home. Returns true when that is a different display.
+    /// The cat stays put while the pointer is on it, so a list being read doesn't jump away.
+    private func followFocus() -> Bool {
+        guard !state.hovering, dragOffset == nil, let focused = NSScreen.main?.displayID, focused != homeID else { return false }
+        homeID = focused
+        return true
+    }
+    /// The main screen stands in when the cat's display has been unplugged.
+    private var home: NSScreen? { NSScreen.screens.first { $0.displayID == homeID } ?? NSScreen.main ?? NSScreen.screens.first }
 
-    /// The notch, or the top middle of the main screen on a Mac or display without one.
-    private var notch: NSRect {
-        if let s = notchScreen, let l = s.auxiliaryTopLeftArea, let r = s.auxiliaryTopRightArea {
+    /// The notch, or the top middle of a display without one.
+    private static func notch(on screen: NSScreen?) -> NSRect {
+        if let s = screen, s.safeAreaInsets.top > 0, let l = s.auxiliaryTopLeftArea, let r = s.auxiliaryTopRightArea {
             return NSRect(x: l.maxX, y: s.frame.maxY - s.safeAreaInsets.top, width: r.minX - l.maxX, height: s.safeAreaInsets.top)
         }
-        let f = (NSScreen.screens.first ?? NSScreen.main)?.frame ?? .zero
+        let f = screen?.frame ?? .zero
         return NSRect(x: f.midX, y: f.maxY - 34, width: 0, height: 34)
     }
 
     private func place(animated: Bool = false) {
         var frame: NSRect
         if state.docked {
-            let n = notch
+            let n = Self.notch(on: home)
             view.layout_ = .docked(state, notch: n.size)
             let size = view.layout_.size
             frame = NSRect(x: state.showsPanel ? n.midX - size.width / 2 : n.maxX - size.width, y: n.maxY - size.height, width: size.width, height: size.height)
@@ -246,7 +257,8 @@ final class PetController: NSObject, NSApplicationDelegate {
     }
     private func drop() {
         dragOffset = nil
-        let n = notch
+        // Any display's notch will do. The cat then moves to the focused one.
+        let n = Self.notch(on: NSScreen.screens.first { $0.frame.contains(catCenter) } ?? home)
         if abs(catCenter.x - n.midX) < n.width / 2 + 50, n.minY - catCenter.y < 80 { state.docked = true }
         save(); place()
     }
@@ -329,7 +341,7 @@ final class PetController: NSObject, NSApplicationDelegate {
     }
     @objc private func toggleDock() {
         state.docked.toggle(); state.hovering = false
-        if !state.docked, catCenter == .zero { let n = notch; catCenter = NSPoint(x: n.midX, y: n.minY - 120) }
+        if !state.docked, catCenter == .zero { let n = Self.notch(on: home); catCenter = NSPoint(x: n.midX, y: n.minY - 120) }
         save(); place()
     }
     @objc private func toggleMute() { mutedUntil = mutedUntil == nil ? Date().addingTimeInterval(3600) : nil; refresh() }
@@ -366,4 +378,8 @@ final class PetController: NSObject, NSApplicationDelegate {
         return main
     }
     @objc private func quit() { NSApp.terminate(nil) }
+}
+
+private extension NSScreen {
+    var displayID: CGDirectDisplayID? { deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID }
 }

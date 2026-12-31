@@ -41,7 +41,7 @@ open ~/Applications/claude-cat.app
 
 To start it whenever you log in, right-click the cat and choose **Open at Login**.
 
-A notch isn't required. On a Mac without one, the cat sits at the top middle of the screen. So far it has only been tested on one Apple silicon Mac with a notch, running macOS 27.
+A notch isn't required. On a Mac without one, the cat sits at the top middle of the screen. With several displays, it moves to the one you are using. So far it has only been tested on one Apple silicon Mac with a notch and one external display, running macOS 27.
 
 ## Sessions on other computers
 
@@ -72,7 +72,7 @@ If you use [Google Antigravity](https://antigravity.google), its conversations j
 | Click the cat or its banner | Open the session it is showing, or the Claude app if there is none |
 | Click a session in the list | Open that session |
 | Click the full-size cat | The same, plus hearts |
-| Drag it out of the notch | A full-size cat that floats anywhere |
+| Drag it out of the notch | A full-size cat that floats anywhere and stays on that display |
 | Drag it back to the notch | Tucked away again |
 | Right-click | Dock in Notch, Mute for 1 Hour, Open at Login, SSH Hosts, Quit |
 
