@@ -21,7 +21,12 @@ public final class MoodTracker {
     public private(set) var working: [Session] = []
     public private(set) var finished: [Session] = []
     public private(set) var mood: Mood = .sleeping
+    /// Sessions that began waiting in the latest update and haven't been looked at. Each wait is listed once.
+    public private(set) var newlyWaiting: [Session] = []
+    /// Every session still waiting for a first look, including those on an SSH host that isn't answering.
+    public var unseen: Set<String> { Set(waitingSince.keys).subtracting(looked) }
 
+    private var announced: Set<String> = []
     private var last: [String: Session.Status] = [:]
     private var waitingSince: [String: Date] = [:]
     private var looked: Set<String> = []
@@ -35,7 +40,7 @@ public final class MoodTracker {
     /// outOfReach: sessions on an SSH host that isn't answering. They aren't shown, but what they were doing is remembered.
     @discardableResult
     public func update(_ sessions: [Session]?, outOfReach: Set<String> = [], now: Date = Date(), inFront: Session.App? = nil) -> Mood {
-        guard let sessions else { mood = .confused; return mood }
+        guard let sessions else { mood = .confused; newlyWaiting = []; return mood }
         let open = Set(sessions.map(\.id)).union(outOfReach)
         for s in sessions {
             if s.needsYou {
@@ -68,6 +73,11 @@ public final class MoodTracker {
         waiting = waitingSince.sorted { ($0.value, $0.key) < ($1.value, $1.key) }.compactMap { byID[$0.key] }
         working = sessions.filter { $0.status == .busy }.sorted { $0.name < $1.name }
         finished = finishedAt.sorted { ($0.value, $0.key) > ($1.value, $1.key) }.compactMap { byID[$0.key] }
+
+        // Compared with waitingSince, not waiting: a session on a host that drops out leaves waiting, and would be announced again when the host is back.
+        announced.formIntersection(waitingSince.keys)
+        newlyWaiting = waiting.filter { !looked.contains($0.id) && !announced.contains($0.id) }
+        announced.formUnion(newlyWaiting.map(\.id))
 
         if let first = waiting.first(where: { !looked.contains($0.id) }) { mood = .needsYou(first, more: waiting.count - 1) }
         else if let s = finished.first(where: { announceUntil[$0.id] != nil }) { mood = .done(s) }

@@ -17,7 +17,7 @@ final class PetPanel: NSPanel {
 
 final class PetController: NSObject, NSApplicationDelegate {
     private let panel = PetPanel(), view = PetView(), reader: SessionReader, hosts: SSHHosts, antigravity: AntigravityReader?
-    private let tracker = MoodTracker()
+    private let tracker = MoodTracker(), alerts = Alerts()
     private let defaults = UserDefaults.standard
     private var state = PetState()
     private var catCenter = NSPoint.zero
@@ -60,6 +60,12 @@ final class PetController: NSObject, NSApplicationDelegate {
         workspace.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.displayAsleep = false; self?.move() }
         workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.hosts.retry() }
         workspace.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.move() }
+        alerts.onOpen = { [weak self] id in
+            // A session that has closed since has nothing to open.
+            guard let self, let session = self.state.rows.first(where: { $0.session.id == id })?.session else { return }
+            self.open(session)
+        }
+        alerts.start() // before the first refresh, which can already announce a session
         refresh(); place()
         panel.orderFrontRegardless()
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
@@ -79,6 +85,13 @@ final class PetController: NSObject, NSApplicationDelegate {
         hosts.update()
         let others = [hosts.sessions(), antigravity?.read()].compactMap { $0 }
         var mood = tracker.update(reader.read(others: others.isEmpty ? nil : others.flatMap { $0 }), outOfReach: hosts.outOfReach(), inFront: inFront)
+        alerts.keep(only: tracker.unseen)
+        if mutedUntil == nil {
+            for s in tracker.newlyWaiting {
+                let detail = PetState(mood: .needsYou(s, more: 0)).message?.detail ?? ""
+                alerts.show(s, detail: AntigravityLogo.spelled(detail), sound: !defaults.bool(forKey: Self.silentKey))
+            }
+        }
         if let until = mutedUntil {
             if until <= Date() { mutedUntil = nil }
             else if mood != .confused { mood = tracker.working.isEmpty ? .sleeping : .working }
@@ -330,6 +343,9 @@ final class PetController: NSObject, NSApplicationDelegate {
         add("Dock in Notch", #selector(toggleDock), on: state.docked)
         if let mutedUntil { add("Muted until \(mutedUntil.formatted(date: .omitted, time: .shortened))", #selector(toggleMute), on: true) }
         else { add("Mute for 1 Hour", #selector(toggleMute)) }
+        add("Notification Sound", #selector(toggleSound), on: !defaults.bool(forKey: Self.silentKey))
+        if alerts.denied { add("Turn On Notifications…", #selector(allowAlerts)) }
+        alerts.checkPermission() // the answer comes too late for this menu, but in time for the next
         add("Open at Login", #selector(toggleLogin), on: SMAppService.mainApp.status == .enabled)
         add("SSH Hosts…", #selector(editHosts), on: !hosts.names.isEmpty)
         for (host, why) in hosts.trouble() {
@@ -345,6 +361,13 @@ final class PetController: NSObject, NSApplicationDelegate {
         save(); place()
     }
     @objc private func toggleMute() { mutedUntil = mutedUntil == nil ? Date().addingTimeInterval(3600) : nil; refresh() }
+    private static let silentKey = "silent"
+    @objc private func toggleSound() { defaults.set(!defaults.bool(forKey: Self.silentKey), forKey: Self.silentKey) }
+    /// macOS asks only once, so after a no the switch in System Settings is the only way back.
+    @objc private func allowAlerts() {
+        guard let page = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") else { return }
+        NSWorkspace.shared.open(page)
+    }
     @objc private func toggleLogin() {
         do {
             if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }

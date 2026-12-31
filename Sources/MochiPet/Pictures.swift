@@ -29,6 +29,7 @@ func savePictures(to folder: URL) {
             savePNG(of: view, scale: 2, to: folder.appendingPathComponent("\(docked ? "notch" : "float")-\(name).png"))
         }
     }
+    saveAlertPicture(to: folder.appendingPathComponent("alert.png"))
     savePNG(of: LoopSheet(frame: NSRect(x: 0, y: 0, width: 172 * 6, height: 160 * Loop.allCases.count)), scale: 1, to: folder.appendingPathComponent("loops.png"))
     savePNG(of: TinySheet(frame: NSRect(x: 0, y: 0, width: 36 * 6, height: 32 * TinyLoop.allCases.count)), scale: 4, to: folder.appendingPathComponent("tiny-loops.png"))
 }
@@ -48,6 +49,16 @@ private final class TinySheet: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor.black.setFill(); bounds.fill()
         for (row, loop) in TinyLoop.allCases.enumerated() { for (i, t) in [0.15, 0.7, 1.5, 2.1, 3, 4.1].enumerated() { CatArt.drawTiny(loop.pose(at: t), at: NSPoint(x: 36 * i, y: 32 * row)) } }
+    }
+}
+
+/// The waving cat for notifications. Square, because macOS crops a wider picture to its middle.
+func saveAlertPicture(to file: URL) { savePNG(of: AlertPicture(frame: NSRect(x: 0, y: 0, width: 172, height: 172)), scale: 2, to: file) }
+private final class AlertPicture: NSView {
+    override var isFlipped: Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(srgbRed: 0.35, green: 0.33, blue: 0.5, alpha: 1).setFill(); bounds.fill() // a white cat needs a backdrop on a white notification
+        CatArt.draw(Loop.wave.pose(at: Loop.wave.stillAt), in: NSRect(x: 26, y: 40, width: 120, height: 108), outlined: true)
     }
 }
 

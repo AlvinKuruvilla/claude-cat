@@ -492,6 +492,22 @@ final class MoodTests: XCTestCase {
         m.update([s("a", .idle)], outOfReach: ["b"], now: t + 7_200)
         XCTAssertEqual(m.update([s("a", .idle)], now: t + 7_203), .done(s("a", .idle)), "it finished while the Mac was away")
     }
+    func testEachWaitIsAnnouncedOnce() {
+        let m = MoodTracker()
+        m.update([s("a", .busy)], now: t); XCTAssertEqual(m.newlyWaiting, [])
+        m.update([s("a", .waiting)], now: t + 1); XCTAssertEqual(m.newlyWaiting.map(\.id), ["a"]); XCTAssertEqual(m.unseen, ["a"])
+        m.update([s("a", .waiting), s("b", .waiting)], now: t + 2); XCTAssertEqual(m.newlyWaiting.map(\.id), ["b"])
+        m.update(nil, now: t + 3); XCTAssertEqual(m.newlyWaiting, [])
+        m.update([], outOfReach: ["a", "b"], now: t + 4); XCTAssertEqual(m.unseen, ["a", "b"])
+        m.update([s("a", .waiting), s("b", .waiting)], now: t + 5); XCTAssertEqual(m.newlyWaiting, [], "the host came back with the same waits")
+        m.update([s("a", .busy), s("b", .waiting)], now: t + 6); XCTAssertEqual(m.unseen, ["b"])
+        m.update([s("a", .waiting), s("b", .waiting)], now: t + 7); XCTAssertEqual(m.newlyWaiting.map(\.id), ["a"], "it was answered and then waited again")
+    }
+    func testAQuestionAlreadyOnScreenIsNotAnnounced() {
+        let m = MoodTracker()
+        m.update([Session(id: "a", pid: 1, name: "a", status: .idle, asks: true, onScreen: true)], now: t, inFront: .claude)
+        XCTAssertEqual(m.newlyWaiting, []); XCTAssertEqual(m.unseen, [])
+    }
     func testAlreadyIdleAtLaunchIsNotNews() {
         let m = MoodTracker()
         XCTAssertEqual(m.update([s("a", .idle)], now: t), .sleeping)

@@ -9,6 +9,8 @@ rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/claude-cat"
 strip -S "$APP/Contents/MacOS/claude-cat" # debug info holds this folder's path, and so your user name
 
+cp art/tap.wav "$APP/Contents/Resources/"
+
 ICONS=.build/Mochi.iconset; rm -rf "$ICONS"; mkdir -p "$ICONS"
 "$BIN" --icon .build/icon.png
 for n in 16 32 128 256 512; do

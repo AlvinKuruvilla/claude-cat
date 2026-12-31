@@ -8,7 +8,7 @@ It lives in the notch. When a session is waiting for your answer, the cat drops 
 
 ## What it does
 
-**Tells you when you're needed.** The alert stays until you open the session or answer. If you take a while, the cat starts tapping on the glass.
+**Tells you when you're needed.** The alert stays until you open the session or answer. If you take a while, the cat starts tapping on the glass. You also get a notification with a tapping sound, which a Focus silences.
 
 <p align="center"><img src="docs/notch-needs-you.png" width="450" alt="The cat waving under the notch beside the words Fix checkout bug, Needs you"></p>
 
@@ -72,9 +72,10 @@ If you use [Google Antigravity](https://antigravity.google), its conversations j
 | Click the cat or its banner | Open the session it is showing, or the Claude app if there is none |
 | Click a session in the list | Open that session |
 | Click the full-size cat | The same, plus hearts |
+| Click a notification | Open that session |
 | Drag it out of the notch | A full-size cat that floats anywhere and stays on that display |
 | Drag it back to the notch | Tucked away again |
-| Right-click | Dock in Notch, Mute for 1 Hour, Open at Login, SSH Hosts, Quit |
+| Right-click | Dock in Notch, Mute for 1 Hour (notifications too), Notification Sound, Open at Login, SSH Hosts, Quit |
 
 Sessions in the Claude desktop app, and ones you started through Remote Control, open directly. For sessions in a terminal or in Antigravity, the cat brings that app to the front.
 
@@ -89,9 +90,9 @@ If you use Antigravity, the cat also reads its summary of your conversations, `~
 
 If you add SSH hosts, it keeps one connection open to each, using your Mac's own `ssh` and its settings. Over it, the cat reads that computer's `~/.claude/sessions/<pid>.json` files every two seconds, and checks which of those sessions started which. It changes nothing there and contacts nobody else.
 
-The only things it saves are the cat's position, whether it is in the notch, and your list of SSH hosts.
+The only things it saves are the cat's position, whether it is in the notch, whether notifications make a sound, your list of SSH hosts, and a copy of its tapping sound in `~/Library/Sounds`, where macOS looks for it.
 
-Session names do appear on screen, so quit the cat before you share your screen if they are private.
+Session names do appear on screen and in notifications, so quit the cat before you share your screen if they are private.
 
 ## Good to know
 
@@ -103,7 +104,7 @@ Session names do appear on screen, so quit the cat before you share your screen 
 
 ## Uninstall
 
-Right-click the cat, turn off **Open at Login** and choose **Quit claude-cat**. Then delete `claude-cat.app` from the `Applications` folder in your home folder.
+Right-click the cat, turn off **Open at Login** and choose **Quit claude-cat**. Then delete `claude-cat.app` from the `Applications` folder in your home folder, and `~/Library/Sounds/claude-cat-tap.wav`.
 
 ## Working on the code
 
@@ -113,6 +114,7 @@ It's written in Swift and AppKit, with no other packages.
 - Quit claude-cat before running `./build.sh` again.
 - `Sources/MochiCore` reads sessions, here, over SSH (`SSH.swift`) and in Antigravity (`Antigravity.swift`), and decides the mood. `Sources/MochiPet` draws the cat and handles the mouse. Mochi is the cat's original name.
 - Movements are in `Loops.swift` (full size) and `Tiny.swift` (in the notch). `Director.swift` picks which one plays.
+- The tapping sound comes from `art/make_tap.py`. After changing it, run `python3 art/make_tap.py`.
 - Faces come from `art/mochi_faces.py`. After changing it, run `python3 art/make_faces.py`.
 - These help with checking:
 
